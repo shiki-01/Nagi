@@ -231,6 +231,10 @@ pub struct Pipeline {
     /// 処理中のセッションで学習を使ってよいか（`set_session_context` で engine が毎回伝える。
     /// secure input・停止アプリ・設定で無効なら `false`）。既定は `true`（engine を介さない利用向け）
     learning_scope: AtomicBool,
+    /// 同期の LLM 待ち（`llm_convert`）の試行数と、`sync_budget` 超過で打ち切った数（診断用。
+    /// `nagi-eval` 等が `sync_timeout_stats` で読む。実運用の挙動は変えない）
+    sync_attempts: AtomicU64,
+    sync_timeouts: AtomicU64,
 }
 
 /// dict・LLM の有無からバックエンド名を決める（`Pipeline::new` と `name()` の重複を1箇所にまとめる）
@@ -310,6 +314,8 @@ impl Pipeline {
             loanword: None,
             suppressions: RwLock::new(Arc::new(crate::suppress::Suppressions::empty())),
             learning_scope: AtomicBool::new(true),
+            sync_attempts: AtomicU64::new(0),
+            sync_timeouts: AtomicU64::new(0),
         }
     }
 
@@ -671,9 +677,11 @@ impl Pipeline {
             })
             .ok()?;
 
+        self.sync_attempts.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(eff.sync_budget) {
             Ok(result) => result,
             Err(_) => {
+                self.sync_timeouts.fetch_add(1, Ordering::Relaxed);
                 // タイムアウト。ただし直前に結果が届いていれば（Done）それを使う
                 let done = slot.lock().is_ok_and(|mut s| {
                     let done = *s == Slot::Done;
@@ -1299,6 +1307,13 @@ impl ConversionBackend for Pipeline {
         if let Ok(mut w) = self.completions.waker.lock() {
             *w = Some(waker);
         }
+    }
+
+    fn sync_timeout_stats(&self) -> (u64, u64) {
+        (
+            self.sync_attempts.load(Ordering::Relaxed),
+            self.sync_timeouts.load(Ordering::Relaxed),
+        )
     }
 
     fn convert_sentence(&self, reading: &str, left_context: &str) -> Vec<BackendSegment> {

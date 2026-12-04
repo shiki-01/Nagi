@@ -282,6 +282,13 @@ pub trait ConversionBackend: Send + Sync {
 
     /// 完了通知が積まれたときに呼ぶ関数を登録する
     fn set_waker(&self, _waker: Arc<dyn Fn() + Send + Sync>) {}
+
+    /// 診断用: 同期の LLM 待ち（`convert_sentence` 内の貪欲デコード）の (試行数, `sync_budget`
+    /// 超過で打ち切った数) の累計。`nagi-eval` 等が打ち切り率を見るためのもので、挙動には影響しない。
+    /// 既定実装は非対応（`(0, 0)`）
+    fn sync_timeout_stats(&self) -> (u64, u64) {
+        (0, 0)
+    }
 }
 
 /// 辞書もモデルも使わないバックエンド（読みをそのまま返す）

@@ -9,6 +9,10 @@ use fst::MapBuilder;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// SudachiDict の語コスト（`add_sudachi_csv`）を Dictionary の u16 コストへ変換する際のオフセット。
+/// SudachiDict のコストは概ね -15000〜32767 の範囲（頻度が高いほど低コスト、負値もある）。
+const SUDACHI_COST_OFFSET: i32 = 20000;
+
 /// 連接コストのソース側の並び（`connection_single_column.txt` の行の並び順）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionLayout {
@@ -259,8 +263,19 @@ impl DictionaryBuilder {
                 DictError::parse(name, i + 1, format!("RightId が範囲外です: {rid_i}"))
             })?;
             let cost_i = parse_i32(cols[3], "Cost")?;
-            let cost = cost_i.clamp(0, i32::from(u16::MAX)) as u16;
-            let surface = if cols[4].is_empty() { cols[0] } else { cols[4] };
+            // SudachiDict の語コストは負の値（高頻度語ほど低コスト、-15000 程度まで）を含むが、
+            // Dictionary のコストは u16（0 以上）前提なので SUDACHI_COST_OFFSET を加えてシフトする。
+            // 0 クランプのままだと負コストの語が軒並み同一コスト 0 に潰れ、優先順位が失われる。
+            let cost = (cost_i + SUDACHI_COST_OFFSET).clamp(0, i32::from(u16::MAX)) as u16;
+            // NormalizedForm（表記の正規化。カタカナ異表記・旧字体などを標準表記に統一したもの）を
+            // Headword より優先する。空なら Headword、それも空なら IndexForm を使う。
+            let surface = if !cols[12].is_empty() {
+                cols[12]
+            } else if !cols[4].is_empty() {
+                cols[4]
+            } else {
+                cols[0]
+            };
             let reading = to_hiragana(cols[11]);
             let pos_def = sudachi_pos_to_mozc_like(cols[5], cols[6]);
             let pos_id = self.intern_pos(pos_def);
@@ -307,8 +322,12 @@ impl DictionaryBuilder {
             )));
         }
         let n = lid_size;
-        let mut conn = vec![0u16; n * n];
+        // MeCab/Sudachi 系の連接コストは負の値を広く使う（Mozc 側は別関数
+        // `set_connection_single_column_text` を使うのでここでは影響しない）。u16 へ詰める前に
+        // 最小値を求め、負であれば全体を非負にシフトするオフセットを足す（相対順序は保たれる）。
+        let mut raw = vec![0i32; n * n];
         let mut count = 0usize;
+        let mut min_cost = 0i32;
         for (i, line) in lines.enumerate() {
             let line = line.trim_end_matches('\r');
             if line.is_empty() {
@@ -334,7 +353,8 @@ impl DictionaryBuilder {
                     format!("ID が範囲外です: rid={rid}, lid={lid}, n={n}"),
                 ));
             }
-            conn[rid * n + lid] = cost.clamp(0, i32::from(u16::MAX)) as u16;
+            raw[rid * n + lid] = cost;
+            min_cost = min_cost.min(cost);
             count += 1;
         }
         if count != n * n {
@@ -342,7 +362,11 @@ impl DictionaryBuilder {
                 "連接コストの件数が N×N と一致しません（N={n}、実際 {count}）"
             )));
         }
-        self.conn = conn;
+        let offset = if min_cost < 0 { -min_cost } else { 0 };
+        self.conn = raw
+            .into_iter()
+            .map(|c| (c + offset).clamp(0, i32::from(u16::MAX)) as u16)
+            .collect();
         self.conn_n = n;
         Ok(())
     }

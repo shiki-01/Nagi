@@ -2628,3 +2628,24 @@ H-65 の続き。仕様は `docs/keyboard-style-spec.md`（§7、§9 ②〜④�
 - **設定値の取得**: 起動時・`activateServer`・`reload_config` 成功後・設定画面で保存したとき。バックアップ復元など他の経路で config.toml が変わった場合は、次の `activateServer` まで反映されない。
 - **迷った判断**: 設定の区分は `Desktop`（macOS 専用の区分が無く、追加にはプロトコルの変更が要るため）。Windows の設定画面にも項目が出るが、Windows では何もしない（説明文に「macOS で働きます」と明記）。Windows の描画は未実装。長い読みの切り詰めはしない。
 - **未確認**: Swift はローカルでコンパイルできない（CI `macos-frontend.yml` で確認）。実機での見た目・位置、打鍵ごとの `attributes(forCharacterIndex:)` 呼び出しの応答時間。
+
+### H-146. Phase 0: モデル・辞書比較の追加実測（left_context・SudachiDict・量子化入手性・ばらつき・同期打ち切り率、2026-12-04、要レビュー）
+
+H-17 の限界・未実施点（left_context なし、1条件1回の測定、量子化/サイズ比較なし、SudachiDict比較なし、`segment_candidates` の同期打ち切り率未計測）のうち、iPhone/M1 実機計測を除く5点を実施した（測定環境は H-17 と同じ Linux x86_64 WSL、release ビルド、`--features llama`）。
+
+- **left_context あり評価**: **データセットの制約により実施不能と判明**。`cargo xtask fetch-dict` で取得した `data/dict/mozc/evaluation.tsv` の実際の列構成は `status\tinput(読み)\toutput(期待表記)\tcommand\targument\tversion` の6列で、left_context 列は存在しない（各行が独立した変換ケースで文脈情報を持たない）。無関係な前後の行をつなげて文脈として渡すのは精度測定にノイズを与えるだけなので実施しなかった。文脈の効果を測るには、別途文脈付きの評価データセットを自作する必要がある（未着手）。
+- **SudachiDict 比較**: SudachiDict v20261015（core_lex + small_lex + matrix.def、Apache 2.0、CloudFront `sudachidict-raw` から取得、`data/dict/sudachi/` に配置）を `cargo xtask build-dict --source sudachi` でビルドして辞書のみ（`--no-llm`）で比較。
+  - 初回: 21.7%（132/609）対 Mozc 66.2%。`--verbose` で調査すると「これ」「です」「という」等の基本語がカタカナ異表記（コレ・デス・トイウ）で選ばれる誤変換が多数（`これはうれしいごさんです` → `コレはウレシい5Ⅲデス`）。原因は `core/dict/src/builder.rs` の `add_sudachi_csv` が SudachiDict の NormalizedForm（表記正規化）を使わずHeadwordをそのまま採用し、かつ語コスト・連接コストを `clamp(0, u16::MAX)` していたこと（SudachiDict の語コストは -15000〜32767、連接コストは -16961〜8327 と広く負の値を使うため、0クランプで負コストの語が軒並み同一コストに潰れ優先順位が失われる）。
+  - 改善実装: `add_sudachi_csv` で NormalizedForm（cols[12]）を Headword より優先、語コストに固定オフセット `SUDACHI_COST_OFFSET = 20000` を加えてから非負クランプ。`set_connection_matrix_def_text`（Sudachi専用。Mozc は別関数 `set_connection_single_column_text` を使うため無関係）は2パス化し、最小コストを検出して非負シフトするオフセットを動的に加算。結果 25.6%（156/609）に改善。
+  - **根本的な限界**: 固定オフセットを語コストに加えると、Viterbi探索において**オフセットが文節数に比例して積算**されるため、「単語数が少ない解析」が人為的に有利になるバイアスが生じる（オフセット20000×文節数が実際の語コスト差・数百〜数千より遥かに大きいため）。再調査では `これはだめだとおもうから` → `"此れ"肌"目立つお"儲かる` のような、大きな塊に無理にこじつけた不自然な分割が選ばれていた。根本解決には `Dictionary` のコスト型を u16（非負）から符号付き（i16/i32）にする大改修（バイナリフォーマット・Viterbi探索全体に影響）が必要と判断し、ユーザーと相談してここで切り上げた。LLM併用での比較は、辞書のみの時点で公平な比較が成立しないため実施していない。NormalizedForm優先とオフセットシフトの2点の改善コードは、0クランプのみの旧実装より改善方向のため残している。
+  - サイズ参考値: Mozc辞書（Nagiバイナリ）55.86MB、SudachiDict版（旧実装）126.80MB／（新実装）121.78MB。
+- **量子化・サイズの入手可能性**: 公式リポジトリ（`Miwa-Keita/zenz-v3.1-{small,xsmall}-gguf`）は **Q5_K_M のみ配布**（ファイル一覧で確認）。元の BF16 safetensors（`Miwa-Keita/zenz-v3.1-small`、90.5M params、CC BY-SA 4.0）は別リポジトリに存在し、llama.cpp で自前量子化変換（Q8_0・F16等）は技術的に可能だが、ビルド・変換ツールチェーンのセットアップに工数がかかるためユーザーと相談しスコープ外とした。
+- **ばらつき（1条件複数回測定）**: `nagi-eval` に `--repeat N` を実装（`core/server/src/bin/nagi_eval.rs`。同一 backend で N 回評価し、TOTAL%・p50/p95レイテンシの平均・標準偏差・最小・最大を出す）。
+  - 辞書のみ（`--no-llm`）: 完全に決定的（stddev=0）。
+  - LLM併用・balanced固定・609件×5回: small は TOTAL% mean=67.62 stddev=0.42（min66.00/max68.31）、xsmall は mean=66.73 stddev=1.12（min66.01/max68.97）。**この値は H-17（small 75.0%）より7pt以上低く**、原因は当時より今回の実行環境の負荷が高く `sync_budget_ms`（既定150ms）の打ち切りが増えたため（後述）。
+  - **注意点**: `--repeat` は同一 user-dir だと LLM 結果キャッシュ（reading+left_context+persona をキーとする）があるため、2回目以降は既に評価済みの読みに対して LLM 呼び出し自体が発生しなくなる場合がある（150件の小規模セットで確認）。609件フルセットでは各行の読みが基本的に異なるためこの影響は小さいが、マシン負荷による変動の方が支配的だった。
+- **`sync_budget_ms` 同期打ち切り率**: `Pipeline`（`core/server/src/pipeline.rs`）に `AtomicU64` カウンタ `sync_attempts`/`sync_timeouts` を追加し、`llm_convert` のタイムアウト分岐でインクリメント。`ConversionBackend` trait（`core/engine/src/backend.rs`）に診断用メソッド `sync_timeout_stats(&self) -> (u64, u64)` を既定実装 `(0, 0)` 付きで追加（他の実装は無変更）。`nagi-eval` が各パスの試行数・打ち切り数・率を出力。
+  - 低負荷時（単独実行、新規キャッシュ）: small 4.6%（26/567試行）・TOTAL 76.2%（H-17 の75.0%とほぼ一致）。xsmall 1.4%（8/563試行）・TOTAL 68.3%（H-17 の68.1〜68.5%とほぼ一致）。
+  - **重要な追加発見**: 他プロセス（並行ビルド・`cargo test`）と同時実行すると打ち切り率が**100%**に達する（115/115試行）。それでも TOTAL% は89.0%（辞書のみ66.2%より高い）だったことから、打ち切られた推論もバックグラウンドで完了後キャッシュに入り、同じ文内の別文節や繰り返し評価で後から活かされていることが分かる。**この環境でのベンチ結果はマシン負荷の影響を強く受けるため、他の重い処理と同時に実行しないこと**。
+- **変更ファイル**: `core/dict/src/builder.rs`（SudachiDict統合の改善）、`core/engine/src/backend.rs`（`sync_timeout_stats` 既定実装追加）、`core/server/src/pipeline.rs`（打ち切りカウンタ）、`core/server/src/bin/nagi_eval.rs`（`--repeat`、打ち切り率出力）。`cargo test -p nagi-dict -p nagi-server -p nagi-engine --features llama` 全通過。
+- **未解決**: iPhone/M1 実機での計測（Linux WSL では実施不可）。left_context の効果計測（自作データセットが必要）。SudachiDict の公平な比較（辞書コストの符号付き化という大改修が必要）。
