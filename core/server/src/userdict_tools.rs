@@ -239,6 +239,19 @@ fn file_mut<'a>(files: &'a mut Vec<DictFile>, dir: &Path, name: &str) -> &'a mut
     &mut files[last]
 }
 
+/// ユーザー辞書フォルダの排他ロック（`<dir>.lock`。消さない）。読み込み→書き出しの一連を覆うために
+/// 取る。復元などの別プロセス・別スレッドとの同時書き込みで更新が欠けたり、一時ファイルが
+/// 衝突したりするのを防ぐ。再入できないので、取ったまま [`add`] 等を呼ばないこと
+pub(crate) fn lock_dir(dir: &Path) -> std::io::Result<nagi_learn::FlushLock> {
+    nagi_learn::FlushLock::acquire(dir, None)
+        .map_err(std::io::Error::other)?
+        .ok_or_else(|| std::io::Error::other("lock timeout"))
+}
+
+fn lock(dir: &Path) -> Result<nagi_learn::FlushLock> {
+    lock_dir(dir).map_err(|_| ToolError::io("ユーザー辞書をロックできません"))
+}
+
 /// 一時ファイルに書いて `rename` する
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
     use std::io::Write as _;
@@ -454,6 +467,7 @@ pub fn add(
     max_entries: usize,
 ) -> Result<AddUserDictEntryResult> {
     let entry = normalize_entry(&params.entry)?;
+    let _lock = lock(dir)?;
     let mut files = scan(dir);
     let found = find_all(&files, &entry.reading, &entry.surface);
     if let Some(&(fi, li)) = found.first() {
@@ -498,6 +512,7 @@ fn matches_key(file: &DictFile, entry: &UserEntry, key: &UserDictKey) -> bool {
 /// 1 語を編集する。読み・単語を変えて、別の既存の語と重なるときは拒否する
 pub fn update(dir: &Path, params: &UpdateUserDictEntryParams) -> Result<()> {
     let new = normalize_entry(&params.entry)?;
+    let _lock = lock(dir)?;
     let mut files = scan(dir);
     let target = (0..files.len()).find_map(|fi| {
         files[fi]
@@ -533,6 +548,7 @@ pub fn remove(
     if params.items.len() > MAX_REMOVE_ITEMS {
         return Err(ToolError::invalid("一度に削除できる件数を超えています"));
     }
+    let _lock = lock(dir)?;
     let mut files = scan(dir);
     let mut removed = 0u32;
     for file in &mut files {
@@ -618,6 +634,7 @@ pub fn merge(
     }
     let policy = params.on_duplicate.unwrap_or(UserDictDuplicate::Skip);
     let hint = params.format.map(from_format);
+    let _lock = lock(dir)?;
     let mut files = scan(dir);
     let existing = UserDictionary {
         entries: files
@@ -1164,5 +1181,36 @@ mod tests {
         .unwrap_err();
         let ToolError::Invalid(m) = err else { panic!() };
         assert!(!m.contains("秘密") && !m.contains("ひみつ"));
+    }
+
+    #[test]
+    fn concurrent_adds_lose_no_entries_and_keep_lock_file() {
+        let dir = temp_dir().join("user_dict");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        let e = entry("あ", &format!("語{t}-{i}"), None, None);
+                        add(&dir, &add_params(e, None), 10_000).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let (dict, _) = UserDictionary::load_dir(&dir);
+        assert_eq!(dict.entries.len(), 80, "同時の登録で更新が欠けない");
+        assert!(
+            dir.with_extension("lock").exists(),
+            "ロックファイルは消さない"
+        );
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(TMP_SUFFIX))
+            .count();
+        assert_eq!(leftovers, 0);
     }
 }

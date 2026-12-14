@@ -131,9 +131,10 @@ impl Suppressions {
             text.push_str(surface);
             text.push('\n');
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        // `<path>.lock` を消さずに排他する（別プロセス・別スレッドの保存と一時ファイルが衝突しない）
+        let _lock = nagi_learn::FlushLock::acquire(path, None)
+            .map_err(std::io::Error::other)?
+            .ok_or_else(|| std::io::Error::other("lock timeout"))?;
         let mut temp = path.to_path_buf();
         temp.set_extension("tmp");
         std::fs::write(&temp, text)?;
@@ -253,6 +254,33 @@ mod tests {
         // ファイルが無ければ空
         let (none, issues) = Suppressions::load(&dir.join("none.tsv"));
         assert!(none.is_empty() && issues.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_stay_consistent_and_keep_lock_file() {
+        let dir = std::env::temp_dir().join(format!("nagi-suppress-conc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(USER_FILE_NAME);
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut s = Suppressions::empty();
+                    for i in 0..20 {
+                        s.add("きしゃ", &format!("語{t}-{i}")).unwrap();
+                        s.save(&path).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let (loaded, issues) = Suppressions::load(&path);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(loaded.len(), 20, "最後に書いた 1 つ分の完全な内容になる");
+        assert!(path.with_extension("lock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

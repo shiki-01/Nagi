@@ -267,6 +267,7 @@ fn read_dict_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
 
 /// 辞書フォルダを `files` の内容にそろえる（無いファイルは消す）
 fn replace_dict_files(dir: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    let _lock = tools::lock_dir(dir)?;
     std::fs::create_dir_all(dir)?;
     for (name, bytes) in files {
         write_bytes_atomic(&dir.join(name), bytes)?;
