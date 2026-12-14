@@ -2,7 +2,7 @@
 
 作成: 2026-11-21（コードは変更せず、現状の読み取りのみで作成）。
 
-**更新: 2026-12-14（0.1.30 / H-148・H-146 を反映）**: **0.1.30（H-148）で設定の一括エクスポート/インポート（`export_backup` 等 + Web UI）、Windows の `retro_review` 表示・置換、Windows の `extended_input_modes` 宣言・表示・OS 同期、コアの `set_session_context` による secure input 学習順位抑止を実装した（要実機確認）**。**H-146（`85cb557` で `main` に取り込み）で iOS / Android の英字予測・スペル訂正・自動修正とデスクトップの `literal_correction`（既定 OFF）を実装した（要実機確認）**。残り（曖昧入力の強度設定・振り返り UI、アクセシビリティ確認、macOS の SwiftUI 設定画面のキー割当/辞書管理/バックアップ UI、macOS / iOS の `retro_review`・`extended_input_modes` 対応、第 4 波）は未実装。
+**更新: 2026-12-14（H-150・0.1.30 / H-148・H-146 を反映）**: **H-150 でコア未完了 5 項目（Mozc `segmenter.def` 取り込み・D-5 排他ロック完全化・`Action::ToggleSecret` 手動シークレットモード・`nagi-eval --beam`・Phase 4 `StyleAction` / `profile.persona` 注入のコア基盤）を実装した**（スタイル変換の実 GGUF モデル選定・配布・実生成検証とフロント側進行中インジケータは残る）。**0.1.30（H-148）で設定の一括エクスポート/インポート（`export_backup` 等 + Web UI）、Windows の `retro_review` 表示・置換、Windows の `extended_input_modes` 宣言・表示・OS 同期、コアの `set_session_context` による secure input 学習順位抑止を実装した（要実機確認）**。**H-146（`85cb557` で `main` に取り込み）で iOS / Android の英字予測・スペル訂正・自動修正とデスクトップの `literal_correction`（既定 OFF）を実装した（要実機確認）**。残り（曖昧入力の強度設定・振り返り UI、アクセシビリティ確認、macOS の SwiftUI 設定画面のキー割当/辞書管理/バックアップ UI、macOS / iOS の `retro_review`・`extended_input_modes` 対応、スタイル変換の実モデル配布・フロント側進行中インジケータ等）は未実装。
 
 **2026-11-22（0.1.19〜0.1.29。0.1.26 で第 2 波を追加）**: **第 2 波のうち、キーコンフィグ編集 UI（§4.6）と、辞書・学習の管理 UI（ユーザー辞書の一覧・登録・編集・削除・書き出し・取り込み、学習の統計、抑制語）を Windows の設定画面（Web UI）に実装した**（0.1.26。キー割当は 0.1.29 までに操作を作り直した。決定は `docs/decisions.md` H-137・H-138）。印は「**実装済み（H-137）**」「**実装済み（H-138）**」。**既定のキーとプリセットの割当は 0.1.19（H-120）から変わっていない**（`core/engine/src/keymap.rs`・`config/default.toml` は 0.1.19 以降の差分なしを確認）ので、§4.1・§4.4・§4.5 の表は現状どおり。
 
@@ -26,7 +26,7 @@
 | 5 | **実装済み（H-120 コア、H-148 Windows）。macOS / iOS は未対応** 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数を「モード」として持つ）。Windows 0.1.30 で `extended_input_modes` 宣言・表示・OS 同期を実装（要実機確認） | 中 | M | `InputMode` は `Hiragana` / `Alphanumeric` の 2 つだけ（`core/protocol/src/view.rs`）。ひらがな以外を連続で打つには毎回 F7 等が必要 | 注意。プロトコル（`InputMode`）の拡張と、各フロントのモード表示・OS 側コンパートメント同期（Windows の `compartment_values`）の変更を伴う。後方互換のため加算的に追加する |
 | 6 | **実装済み（H-120）** 候補のページ送り（PageUp / PageDown = `PrevPage` / `NextPage`） | 中 | S | 現状、変換中・入力中の PageUp / PageDown は `NoOp`（消費のみ）。1 ページ `num_candidates`（既定 9）を超える候補は ↓ の連打で進む | 良い。Action（`NextPage` / `PrevPage`）を 2 つ足す。候補ウィンドウ側のページ表示は既存（Windows `candidates.rs`、macOS `CandidatePaging.swift`） |
 | 7 | 単語登録（選択範囲 → 登録）と、ユーザー辞書・学習の管理 UI | 中 | M〜L | Windows の設定 GUI は「ユーザー辞書の管理 UI（一覧・追加・削除・インポート）が未実装、フォルダを開くのみ」（H-97）。抑制語の UI も未実装（H-89、`docs/real-hardware-checklist.md` §9.3）。選択範囲からの登録は未確認（要確認） | 良い。コアに取り込み（`import_user_dict`）・抑制語（`suppress_candidate`）の RPC が既にあり、UI が無いだけ |
-| 8 | スタイル変換（範囲 × LLM アクション。差別化点 2） | 高（長期） | L | 設計書 Phase 4。`ServerCapabilities.style_conversion` は常に false、`persona` 設定は注入されていない。指示追従モデルの別途用意が必要（設計書 §4.12） | ブロッカー: 追従モデルの選定・配布・メモリ（アイドルメモリ目標との両立）。状態 `StyleAction` は設計済みで IR の `Styled` もある |
+| 8 | **コア基盤実装済み（H-150）。実モデル配布・フロント UI は未** スタイル変換（範囲 × LLM アクション。差別化点 2） | 高（長期） | L | 設計書 Phase 4。`Action::StyleAction(id)`・`StateKind::StyleAction`・`SegmentKind::Styled`・`[style]` / `[[style.actions]]`・`StyleBackend`・`ConfiguredStyleBackend`・非同期実行・`LlamaStyleBackend`・`capabilities.style_conversion`・`render_prompt` の `{persona}` 注入を H-150 で実装（実モデル未配置のため実生成は未検証） | 残タスク: 指示追従 GGUF モデルの選定・配布・メモリ予算との両立、実モデルでの生成検証、フロント側の進行中インジケータ表示 |
 | 9 | スクリーンリーダー対応（候補の読み上げ・状態通知） | 中 | M | 設計書 §4.14「環境に馴染む」に記載。実機確認の記録が無い（要確認） | Windows は UILess 対応済み（H-108）で土台あり。macOS・モバイルは要確認 |
 | 10 | **実装済み（H-148。コア + Web UI、要実機確認。macOS SwiftUI 画面は未）** 設定のエクスポート/インポート（設定・キー割当・辞書・学習の一括） | 中 | M | `export_backup` / `preview_backup` / `apply_backup` / `list_backups` / `restore_backup` と Web UI「バックアップと移行」を 0.1.30 で実装（適用前の自動バックアップ 5 世代・ロールバック付き） | 良い。ユーザーデータは `config.toml`・`learning.tsv`・`user_dict/` の固定構成 |
 
@@ -51,12 +51,12 @@
 
 | 項目 | 状態 | 根拠 | ブロッカー・備考 |
 | --- | --- | --- | --- |
-| スタイル変換・`StyleAction` | 未 | 設計書 §4.12・Phase 4、`progress.md`「Phase 3 以降」、`methods.rs` の `style_conversion` | 指示追従モデルが別途必要 |
-| 設定 `profile.persona` の注入 | 未 | `default.toml`（「v2 以降」）、G-12 の「`profile` 注入は未実装」 | スタイル変換と一体 |
+| スタイル変換・`StyleAction` | **コア基盤実装済み（H-150）。実モデル・フロント UI は未** | 設計書 §4.12・Phase 4、`[style]` / `[[style.actions]]`、`core/engine/src/engine/style.rs`、`core/server/src/style.rs`、`core/infer/src/style.rs` | 指示追従 GGUF モデルの選定・配布、実生成検証、フロント側進行中インジケータが残る |
+| 設定 `profile.persona` の注入 | **コア実装済み（H-150）** | `core/infer/src/style.rs`（`render_prompt` の `{persona}` 展開）、`core/server/src/style.rs` | 実 GGUF モデルでの検証が残り |
 | キーマップのプリセット | **実装済み（H-120）** | `core/engine/src/keymap.rs`（`Preset`）、`config/default.toml` | §4 参照 |
 | `Direct` 文脈のキー上書き | 未（対象外と決めている） | `keymap.rs`（`with_overrides` は composing / converting 用）、`default.toml` | 英数モード・未入力時のキーは変えられない |
 | `Insert` / `InsertText` / `SetMode` のキー上書き | 見送り（設計上の判断） | `keymap.rs` の `parse_action` | モード切替キーを自由に変えられない（§4.2） |
-| 設計書にあるが `Action` に無いもの: `ToggleSecret`、`StyleAction(id)`（`CommitPartial` は `CommitFocused` の別名、`ToggleLive`・`ConvertSelection` は **H-120 で実装済み**） | 一部未 | 設計書 §4.9、`core/engine/src/action.rs` | 手動シークレットモードが無い |
+| 設計書にあるが `Action` に無いもの: `ToggleSecret`、`StyleAction(id)`（`CommitPartial` は `CommitFocused` の別名、`ToggleLive`・`ConvertSelection` は **H-120 で実装済み**） | **実装済み（H-150）** | `core/engine/src/action.rs`（`Action::ToggleSecret`・`Action::StyleAction(String)`）、`core/engine/src/keymap.rs` | `ToggleSecret` は `[keymap.composing]` / `[keymap.converting]` から割当可（`Direct` 設定割当は既定のまま対象外） |
 | 入力モード（カタカナ・半角カナ・全角英数・半角英数） | **実装済み（H-120 コア、H-148 Windows）。macOS / iOS は未** | `core/protocol/src/view.rs`、`frontend-windows/src/mode.rs` | §1 の 5 |
 | 全角スペース入力 | **実装済み（H-120）** | `input.space_width` | §1 の 2 |
 | ファンクションキー F8〜F10、無変換キー、カタカナキーの割当 | **実装済み（H-120）** | `keymap.rs` | §1 の 1・3 |
@@ -120,7 +120,7 @@
 | --- | --- | --- | --- |
 | 実機での全体確認 | 実機未確認 | H-76・H-86 | |
 | グライド入力 | 未（G3） | `glide-input.md` §4 | |
-| スタイル変換 | 未 | コア未実装 | |
+| スタイル変換 | **コア基盤実装済み（H-150）。Android 側未着手** | `mobile-roadmap.md` M4 | 実 GGUF モデル・フロント UI は未 |
 | `data_assets` 自動生成 | 未 | `android-release.md` | |
 | 候補・曖昧入力などのうち iOS にだけ有る項目 | 要確認 | `mobile-roadmap.md` | |
 
@@ -150,7 +150,7 @@
 | 候補の出所表示 | 実装済み | — | |
 | 候補のページ送り | **実装済み（H-120）**（PageUp / PageDown） | — | §1 の 6 |
 | 候補の学習削除 | 実装済み（Ctrl+Delete） | — | 管理 UI は未 |
-| 範囲のスタイル変換 | 未 | 高（長期） | §1 の 8 |
+| 範囲のスタイル変換 | **コア基盤実装済み（H-150）。実モデル配布・フロント UI は未** | 高（長期） | §1 の 8 |
 | 日本語への自動誤り補正（曖昧入力） | 実装済み（既定オフ、H-81・H-88・H-89） | 中 | 既定をどうするかは評価次第 |
 
 ### 3.2 入力・モード・キー
@@ -342,7 +342,7 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 
 ### 4.5 プリセット案と、未対応のキー
 
-> **0.1.19（H-120）で実装済み**: 下の 4 プリセット（`standard` / `function_keys` / `ctrl_letters` / `henkan_keys`）、F8〜F10、全角英数・半角英数への変換 Action（`ToZenkakuAlnum` / `ToHankakuAlnum`）と循環（`CycleForm`）、無変換・カタカナキーの割当、全角スペース、ページ送り、ライブ変換の切替（`ToggleLive`）。以下は設計時の案で、実装の内容は §4.1・§4.2 と `config/default.toml` の `[keymap]` を参照。未実装のまま残るのは「キーでのシークレットモード切替」「Ctrl+G 等の取消の別名（`ctrl_letters` の Ctrl+G を除く）」。
+> **0.1.19（H-120）で実装済み**: 下の 4 プリセット（`standard` / `function_keys` / `ctrl_letters` / `henkan_keys`）、F8〜F10、全角英数・半角英数への変換 Action（`ToZenkakuAlnum` / `ToHankakuAlnum`）と循環（`CycleForm`）、無変換・カタカナキーの割当、全角スペース、ページ送り、ライブ変換の切替（`ToggleLive`）。**H-150 で `Action::ToggleSecret`（シークレットモード切替）と `Action::StyleAction(id)` も追加済み（`[keymap.composing]` / `[keymap.converting]` で割当可）**。以下は設計時の案で、実装の内容は §4.1・§4.2 と `config/default.toml` の `[keymap]` を参照。未実装のまま残るのは「`Direct` 文脈での設定によるキー切替」「Ctrl+G 等の取消の別名（`ctrl_letters` の Ctrl+G を除く）」。
 
 製品名は使わず、キー体系の特徴で呼ぶ。プリセットは `[keymap.composing]` / `[keymap.converting]` の上書き表として同梱する想定（`preset` の値で選ぶ）。
 
@@ -353,7 +353,7 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 | Ctrl+文字キー重視 | Ctrl+U / I / O / P でひらがな・カタカナ・半角カナ・全角英数 | Ctrl+U = ひらがな、Ctrl+I = カタカナ、Ctrl+O = 半角カナ、Ctrl+P = 全角英数 | 同上。入力中の Ctrl+P / Ctrl+N（候補選択）との衝突に注意（変換中の Ctrl+N / P は現状 次/前候補） |
 | 変換/無変換キー重視 | 無変換 = 英数（または循環）、変換 = 変換・再変換 | `Muhenkan` を `SetMode(Alphanumeric)` またはカタカナ/英数の循環に | モード系は `SetMode` の上書きが禁止（`parse_action`）。上書き可能にするか、プリセットが専用の組み込み割当を持つ必要あり |
 
-**Nagi で未対応のキー（まとめ。0.1.18 時点の記述。H-120 で F8〜F10・Ctrl+U / I / O / P（`ctrl_letters` プリセット）・無変換キー・カタカナキー・Shift+Space の全角スペース・PageUp / PageDown のページ送り・ライブ変換のキー切替〈`ToggleLive` を割り当てる形〉は対応済み。残り: キーでのシークレットモード切替）**: ~~F8・F9・F10、Ctrl+U / I / O / P、無変換キー、カタカナキー、Shift+Space、PageUp / PageDown、ライブ変換のキー切替~~、Ctrl+G 等の取消の別名（`ctrl_letters` の Ctrl+G のみ）、キーでのシークレットモード切替。
+**Nagi で未対応のキー（まとめ。0.1.18 時点の記述。H-120 で F8〜F10・Ctrl+U / I / O / P（`ctrl_letters` プリセット）・無変換キー・カタカナキー・Shift+Space の全角スペース・PageUp / PageDown のページ送り・ライブ変換のキー切替〈`ToggleLive` を割り当てる形〉は対応済み、H-150 で `ToggleSecret` も対応済み）**: ~~F8・F9・F10、Ctrl+U / I / O / P、無変換キー、カタカナキー、Shift+Space、PageUp / PageDown、ライブ変換のキー切替、キーでのシークレットモード切替（`[keymap.composing]` / `[keymap.converting]` で割当可。`Direct` は対象外）~~、Ctrl+G 等の取消の別名（`ctrl_letters` の Ctrl+G のみ）。
 
 ### 4.6 キーコンフィグ UI の設計案
 
@@ -384,7 +384,7 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 | D **【第 2 波。Windows の辞書・学習・抑制語の管理 UI は実装済み・H-138、Windows の `retro_review` 表示・置換も実装済み・H-148〈要実機確認〉。選択範囲から単語登録・強度画面・macOS/iOS は未】** | 辞書・学習の管理 UI（一覧・個別削除・選択範囲から単語登録・抑制語）、曖昧入力の抑制語と見直し表示 | L | コアの RPC は実装済み |
 | E **【コアは H-120、Windows の表示・同期は H-148 で実装済み（要実機確認）。macOS / iOS の表示・同期は未】** | 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数）、ライブ変換のキー切替（`ToggleLive`） | M | プロトコル拡張は `extended_input_modes`（加算的）。macOS / iOS の宣言と表示・OS 同期は未 |
 | F | アクセシビリティ（読み上げ）の確認と補完／~~secure input・停止アプリでの前方一致予測の学習停止~~（H-120 で実装済み） | M | 実機での確認が必要 |
-| G（長期） | スタイル変換（指示追従モデルの選定・配布・メモリ予算）、ペルソナ注入、英語の自動判定の段階 2・3 | L | 精度・メモリの評価が先 |
+| G（長期） | スタイル変換の実モデル選定・配布・フロント側進行中インジケータ（コア基盤・ペルソナ注入は H-150 で実装済み）、英語の自動判定の段階 2・3 | L | 精度・メモリ・配布サイズの評価が先 |
 | H（別系統） | 実機確認の消化（ARM64、macOS、iOS の 49 項目、Windows の §8.9）、署名の申請、Android のグライド入力、Linux | — | 実機・外部手続き待ち |
 
 ---

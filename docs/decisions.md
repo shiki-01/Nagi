@@ -271,6 +271,7 @@ Mozc の `segmenter.def` が取得許可外のため、`id.def` の品詞だけ�
 - 名詞が連続する場合（複合名詞・姓+名・数）は 1 文節。ただし非自立名詞（こと・の 等）の後は区切る
 - 動詞・形容詞は自立のとき新文節（`せる` `れる` 等の動詞,接尾 は前に付く）
 - 既知の弱点: 「勉強|しています」（サ変名詞 + する）、「行ったそうです」の内部、形容詞 + 名詞（実データでは「いい」が連体詞扱いで 1 文節になるが、辞書によっては「いい|天気です」）。Mozc の統計的な境界コストとは一致しない
+（2026-12-14 追記: Mozc OSS の `src/data/rules/segmenter.def` が BSD-3-Clause で取得可能と判明し、H-150 で正式に取り込んだ。`bunsetsu.rs` は表の無い辞書向けフォールバックとして残す）
 
 ### G-6. アライメント（設計書 §4.2）の草案 — 未実装（要レビュー）
 
@@ -2685,3 +2686,13 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 
 - **決定**: システム辞書は **Mozc OSS 辞書**、既定変換モデルは **`zenz-v3.1-small`** で確定し、**Phase 0 を完了**とする。
 - **Phase 0 外への切り出し**: H-147 で残していた SudachiDict のコスト符号付き化（`Dictionary` コスト型の符号付き化大改修）、Laya（reranker / 英日判定）の評価、iPhone / M1 実機ベンチおよび自作データセットによる `left_context` 評価は Phase 0 外の将来検討／実機確認時タスクとする。
+
+### H-150. コア未完了項目の実装（Mozc segmenter.def・D-5 排他ロック・ToggleSecret・nagi-eval --beam・Phase 4 StyleAction 基盤、2026-12-14、実装済み）
+
+直近コミット（`fa23f1f`・`2e3efc4`・`22fc6a8`・`908f8da`・`c404636`）でコアの未完了項目 5 点を実装・統合した。
+
+- **Mozc `segmenter.def`（`908f8da`）**: `core/datafetch/src/mozc.rs` に `src/data/rules/segmenter.def`（SHA-256 検証: `faf14ec9...`）を追加。`core/dict/src/segmenter.rs` で依存追加なしの純 Rust マッチャ＋行/列圧縮テーブル（実データ約 10.8KB、O(1) 参照）をコンパイルし、`nagi-dict.bin` version 3 セクション 11 に格納した（version 2 辞書はそのまま読めて G-5 の品詞ヒューリスティックへフォールバック、mmap 維持）。`convert` / `align` / `nbest` / `reverse` で `is_boundary(prev.rid, cur.lid)` を適用（テスト: `core/dict/tests/segmenter_dict.rs`）。実辞書再構築（55.87MB、2.95s）後の `nagi-eval --no-llm` は TOTAL 403/609（66.2%、p50=0.0ms / p95=0.1ms）で回帰なし。
+- **D-5 排他ロック完全化（`fa23f1f`・`22fc6a8`）**: `userdict_tools.rs`・`suppress.rs`・`backup_tools.rs`・`english_words.rs` の書き込みに `FlushLock`（`<path>.lock` を消さない `flock`）を適用し、同時書き込みテストを追加。`frontend-ios-spike/Shared/NagiFileLock.swift` の古いコメントを修正。
+- **手動シークレットモード `Action::ToggleSecret`（`2e3efc4`・`22fc6a8`）**: `Action::ToggleSecret` と `Session::manual_secret`（`effective_secure_input = secure_input || manual_secret`、`set_context` で上書きされない）を実装。`session_privacy`（H-146 英字学習含む）・学習・次語予測・`retro_review`・`ModeObserver` を一括抑止する。`[keymap.composing]` / `[keymap.converting]` から割当可（`Direct` 設定割当は既定のまま対象外。テスト: `core/engine/tests/manual_secret.rs`・`core/server/tests/features.rs`）。
+- **`nagi-eval --beam` / `--beam-width <N>`（`2e3efc4`）**: `core/server/src/bin/nagi_eval.rs` に `sentence_candidates` によるビームサーチ込み評価と N-best 上限正解率の出力を追加（未指定時の挙動は不変）。`--no-llm --beam`（幅 10）で TOTAL 403/609（66.2%）・N-best 上限 335/355（94.4%）・p95=1.0ms を確認。
+- **Phase 4 スタイル変換 `StyleAction` 基盤（`c404636`）**: `[style]`（`model_path` / `unload_after_sec` / `max_tokens`）と `[[style.actions]]`（`id` / `name` / `prompt` / `keybind` / `model`）、`Action::StyleAction(id)`、`StateKind::StyleAction`（`Esc` キャンセル、古い `revision` 破棄、`SegmentKind::Styled`＋Backspace/Esc Undo）、`StyleBackend` trait、`ConfiguredStyleBackend`、サーバー非同期実行（`update_preedit` / `notify(style_error)`、`capabilities.style_conversion`）、`core/infer/src/style.rs`（`render_prompt`＋`#[cfg(feature = "llama")]` `LlamaStyleBackend` 遅延ロード/アイドル解放）を実装（プロトコル破壊なし、実 GGUF モデルでの実生成はモデル未配置のため未検証。テスト: `core/engine/tests/style_action.rs`・`core/server/tests/style_action.rs`）。
