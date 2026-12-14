@@ -472,7 +472,7 @@ preset = "standard"
 # "Ctrl+j" = "ToKatakana"
 
 # 使える Action 名の追加: ToHankakuKana（半角カナ）/ ToZenkakuAlnum（全角英数）/ ToHankakuAlnum（半角英数）/
-#   CycleForm（表記の循環）/ NextPage / PrevPage（候補のページ送り）/ ToggleLive（ライブ変換のオン・オフ）/
+#   CycleForm（表記の循環）/ NextPage / PrevPage（候補のページ送り）/ ToggleLive（ライブ変換のオン・オフ）/ ToggleSecret（シークレットモードのオン・オフ。入れている間は学習しない）/
 #   ConvertSelection（選択した文節だけを再変換）/ CommitFocused（注目文節までを確定。別名 CommitPartial）
 # モード切替（SetMode）・文字の挿入は上書きできない（無変換キーなどのモード切替はプリセットが持つ）
 # 変換中（Converting）のキー上書き。上記に加えて MoveFocus:Left/Right、

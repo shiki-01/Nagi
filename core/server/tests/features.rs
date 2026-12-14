@@ -415,6 +415,42 @@ fn learning_is_suspended_for_secure_input_and_password_managers() {
 }
 
 #[test]
+fn manual_secret_mode_suspends_learning_until_toggled_off() {
+    let dir = temp_dir("manual-secret");
+    std::fs::write(
+        dir.join("config.toml"),
+        "[keymap.composing]\n\"Ctrl+s\" = \"ToggleSecret\"\n[keymap.converting]\n\"Ctrl+s\" = \"ToggleSecret\"\n",
+    )
+    .unwrap();
+    let mut s = server_in(&dir);
+    initialize(&mut s);
+    // ON（入力中に切り替えても、入力は壊れずそのまま変換・確定できる）
+    convert_kouen(&mut s, "a");
+    let r = press(&mut s, "a", "Ctrl+s");
+    assert_eq!(r["consumed"], true);
+    press(&mut s, "a", "Space");
+    press(&mut s, "a", "Enter");
+    assert_eq!(
+        status(&mut s)["learned_entries"],
+        0,
+        "手動シークレット中は学習しない"
+    );
+    // フロントが secure_input=false を報告しても解除されない
+    set_context(&mut s, "a", json!({"secure_input": false}));
+    convert_kouen(&mut s, "a");
+    press(&mut s, "a", "Space");
+    press(&mut s, "a", "Enter");
+    assert_eq!(status(&mut s)["learned_entries"], 0);
+    // OFF（変換中に切り替える）に戻すと再び学習する
+    convert_kouen(&mut s, "a");
+    press(&mut s, "a", "Space");
+    press(&mut s, "a", "Ctrl+s");
+    press(&mut s, "a", "Enter");
+    assert_eq!(status(&mut s)["learned_entries"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn learning_can_be_disabled_by_config_and_cleared() {
     let dir = temp_dir("learn-off");
     std::fs::write(dir.join("config.toml"), "[learning]\nenabled = false\n").unwrap();

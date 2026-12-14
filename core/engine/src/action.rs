@@ -76,6 +76,9 @@ pub enum Action {
     /// ライブ変換のオン/オフを切り替える（実行中のエンジンの間だけ有効。設定ファイルは書き換えない。
     /// 設定（`conversion.live_conversion`）や環境プロファイルがオフのときは、オンにはならない）
     ToggleLive,
+    /// 手動シークレットモードのオン/オフ（実行中のエンジンのセッションだけ。secure input とは独立）。
+    /// オンの間は、確定を学習に記録せず、学習・次語予測・遡及再評価も secure input と同じく止める
+    ToggleSecret,
     /// 複数文節を選択中なら、その範囲を 1 つの読みとして再変換して候補を開く（選択が無ければ `NextCand` と同じ）
     ConvertSelection,
     /// 文字列をそのまま確定する（全角スペースなど。変換中・入力中の内容は先に確定する）。内部用で、
@@ -135,6 +138,7 @@ impl fmt::Display for Action {
             Action::NextPage => write!(f, "NextPage"),
             Action::PrevPage => write!(f, "PrevPage"),
             Action::ToggleLive => write!(f, "ToggleLive"),
+            Action::ToggleSecret => write!(f, "ToggleSecret"),
             Action::ConvertSelection => write!(f, "ConvertSelection"),
             Action::CommitText(t) => write!(f, "CommitText({:?})", t),
             Action::SetMode(mode) => write!(f, "SetMode({:?})", mode),

@@ -4,8 +4,13 @@
 //!
 //! ```text
 //! cargo run --release -p nagi-server --features llama --bin nagi-eval -- \
-//!     --data-dir ../data [--no-llm] [--limit N] [--verbose] [--repeat N]
+//!     --data-dir ../data [--no-llm] [--limit N] [--verbose] [--repeat N] [--beam | --beam-width N]
 //! ```
+//!
+//! `--beam` / `--beam-width N`: 全文の変換に、候補ウィンドウの文全体モードと同じビームサーチ
+//! （`sentence_candidates`。`--beam` は幅 10）を使う。先頭候補で従来どおり判定し、加えて
+//! `Expected` / `Match` 行について上位 N 件のどれかが合格する割合（N-best 上限）を出す。
+//! 未指定なら従来の `convert_sentence`（1-best）のまま、出力も変わらない。
 //!
 //! `--repeat N`（既定 1）: 同じ条件（同じ backend・同じモデル）で N 回繰り返し評価し、
 //! 各回の TOTAL 精度・レイテンシのばらつき（平均・標準偏差・最小・最大）を末尾に出す。
@@ -31,34 +36,72 @@ struct Case {
     argument: String,
 }
 
-fn main() {
-    let mut options = ServerOptions::default();
-    let mut limit = usize::MAX;
-    let mut verbose = false;
-    let mut repeat: usize = 1;
-    let mut args = std::env::args().skip(1);
+/// 既定のビーム幅（`--beam`）
+const DEFAULT_BEAM_WIDTH: usize = 10;
+
+/// コマンドライン引数
+struct Args {
+    options: ServerOptions,
+    limit: usize,
+    verbose: bool,
+    repeat: usize,
+    /// ビームサーチ込みで評価するときの幅
+    beam_width: Option<usize>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
+    let mut parsed = Args {
+        options: ServerOptions::default(),
+        limit: usize::MAX,
+        verbose: false,
+        repeat: 1,
+        beam_width: None,
+    };
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--data-dir" => options.data_dir = args.next().map(PathBuf::from),
-            "--no-llm" => options.use_llm = false,
-            "--user-dir" => options.user_dir = args.next().map(PathBuf::from),
+            "--data-dir" => parsed.options.data_dir = args.next().map(PathBuf::from),
+            "--no-llm" => parsed.options.use_llm = false,
+            "--user-dir" => parsed.options.user_dir = args.next().map(PathBuf::from),
             "--sync-budget-ms" => {
-                options.sync_budget_ms = args.next().and_then(|v| v.parse().ok());
+                parsed.options.sync_budget_ms = args.next().and_then(|v| v.parse().ok());
             }
             "--limit" => {
-                limit = args
+                parsed.limit = args
                     .next()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(usize::MAX)
             }
-            "--repeat" => repeat = args.next().and_then(|v| v.parse().ok()).unwrap_or(1).max(1),
-            "--verbose" => verbose = true,
-            other => {
-                eprintln!("不明な引数: {other}");
-                std::process::exit(2);
+            "--repeat" => {
+                parsed.repeat = args.next().and_then(|v| v.parse().ok()).unwrap_or(1).max(1)
             }
+            "--verbose" => parsed.verbose = true,
+            "--beam" => parsed.beam_width = Some(DEFAULT_BEAM_WIDTH),
+            "--beam-width" => {
+                let width = args
+                    .next()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|w| *w >= 1)
+                    .ok_or("--beam-width には 1 以上の整数が必要です")?;
+                parsed.beam_width = Some(width);
+            }
+            other => return Err(format!("不明な引数: {other}")),
         }
     }
+    Ok(parsed)
+}
+
+fn main() {
+    let Args {
+        options,
+        limit,
+        verbose,
+        repeat,
+        beam_width,
+    } = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
     let Some(dir) = options.data_dir.clone() else {
         eprintln!("--data-dir が必要です");
         std::process::exit(2);
@@ -106,11 +149,44 @@ fn main() {
         let (attempts_before, timeouts_before) = backend.sync_timeout_stats();
         let mut stats: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         let mut latencies_ms: Vec<f64> = Vec::new();
+        // ビーム指定時: Expected / Match 行で、上位 N 件のどれかが合格した数 / 行数
+        let mut nbest = (0usize, 0usize);
         for case in &cases {
             let started = Instant::now();
-            let segments = backend.convert_sentence(&case.reading, "");
+            // 全文の変換結果（1-best。ビーム指定時はビームサーチの上位 N 件を全部持つ）
+            let sentences: Vec<String> = match beam_width {
+                Some(width) => backend
+                    .sentence_candidates(&case.reading, "", width)
+                    .iter()
+                    .map(|s| s.segments.iter().map(|g| g.surface.as_str()).collect())
+                    .collect(),
+                None => Vec::new(),
+            };
+            let top: String = match sentences.first() {
+                Some(first) => first.clone(),
+                None => backend
+                    .convert_sentence(&case.reading, "")
+                    .iter()
+                    .map(|s| s.surface.as_str())
+                    .collect(),
+            };
             latencies_ms.push(started.elapsed().as_secs_f64() * 1000.0);
-            let top: String = segments.iter().map(|s| s.surface.as_str()).collect();
+            if beam_width.is_some() {
+                let nbest_ok = match case.command.as_str() {
+                    "Conversion Expected" => {
+                        Some(top == case.argument || sentences.contains(&case.argument))
+                    }
+                    "Conversion Match" => Some(
+                        top.contains(&case.argument)
+                            || sentences.iter().any(|s| s.contains(&case.argument)),
+                    ),
+                    _ => None,
+                };
+                if let Some(hit) = nbest_ok {
+                    nbest.1 += 1;
+                    nbest.0 += usize::from(hit);
+                }
+            }
             let (passed, detail) = match case.command.as_str() {
                 "Conversion Expected" => (top == case.argument, format!("top={top}")),
                 "Conversion Match" => (top.contains(&case.argument), format!("top={top}")),
@@ -160,6 +236,13 @@ fn main() {
         }
         let total_pct = 100.0 * ok as f64 / total.max(1) as f64;
         println!("{:<24} {ok:>4} / {total:<4} ({total_pct:.1}%)", "TOTAL");
+        if let Some(width) = beam_width {
+            let pct = 100.0 * nbest.0 as f64 / nbest.1.max(1) as f64;
+            println!(
+                "{:<24} {:>4} / {:<4} ({pct:.1}%)  ← Expected/Match 行（幅 {width}）",
+                "N-best 上限", nbest.0, nbest.1
+            );
+        }
         latencies_ms.sort_by(f64::total_cmp);
         let pct = |p: f64| latencies_ms[((latencies_ms.len() - 1) as f64 * p) as usize];
         let (p50_ms, p95_ms) = (pct(0.5), pct(0.95));
@@ -242,5 +325,43 @@ fn main() {
                     .fold(f64::NEG_INFINITY, f64::max)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        parse_args(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn beam_is_off_by_default() {
+        let a = parse(&["--data-dir", "d", "--no-llm"]).unwrap();
+        assert_eq!(a.beam_width, None);
+        assert_eq!(a.repeat, 1);
+        assert!(!a.options.use_llm);
+    }
+
+    #[test]
+    fn beam_flag_uses_default_width() {
+        assert_eq!(
+            parse(&["--beam"]).unwrap().beam_width,
+            Some(DEFAULT_BEAM_WIDTH)
+        );
+    }
+
+    #[test]
+    fn beam_width_takes_a_positive_integer() {
+        assert_eq!(parse(&["--beam-width", "3"]).unwrap().beam_width, Some(3));
+        assert!(parse(&["--beam-width", "0"]).is_err());
+        assert!(parse(&["--beam-width", "x"]).is_err());
+        assert!(parse(&["--beam-width"]).is_err());
+    }
+
+    #[test]
+    fn unknown_argument_is_an_error() {
+        assert!(parse(&["--bogus"]).is_err());
     }
 }

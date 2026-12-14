@@ -279,7 +279,10 @@ struct Session {
     left_context: String,
     /// フロントが報告したアプリケーション識別子
     app_id: Option<String>,
+    /// フロントが報告した secure input（`set_context` が上書きする）
     secure_input: bool,
+    /// 利用者が `ToggleSecret` で入れた手動シークレットモード（`set_context` の影響を受けない）
+    manual_secret: bool,
     /// フロントが渡したキー矩形（曖昧入力のキー近接用）
     geometry: Option<Arc<SetLayoutGeometryParams>>,
     revision: u64,
@@ -341,6 +344,13 @@ struct Session {
     retro_fresh: bool,
     /// 直近に通知した遡及再評価の修正候補（`accept_retro_review` で採用できる）
     retro_offer: Option<RetroOffer>,
+}
+
+impl Session {
+    /// 学習・次語予測・遡及再評価などを止める状況か（フロントの secure input または手動シークレット）
+    fn effective_secure_input(&self) -> bool {
+        self.secure_input || self.manual_secret
+    }
 }
 
 /// 確定後の遡及再評価の対象にする、直近に確定した文節
@@ -805,6 +815,7 @@ impl Engine {
             left_context: String::new(),
             app_id: None,
             secure_input: false,
+            manual_secret: false,
             geometry: self.geometry.clone(),
             revision: 0,
             sent: Sent {
@@ -853,12 +864,19 @@ impl Engine {
         s
     }
 
+    /// シークレット（secure input・手動）の出入りで、確定した語・次語候補・遡及再評価の対象を持ち越さない
+    fn enter_or_leave_secret(sess: &mut Session) {
+        sess.last_word = None;
+        sess.next_words.clear();
+        Self::discard_recent_commits(sess);
+    }
+
     /// バックエンドへ、これから処理するセッションの状況（学習を止めるかの判断材料）を伝える
     fn announce_session(&self, sess: &Session) {
         self.backend.set_session_context(&CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         });
     }
 
@@ -1331,7 +1349,7 @@ impl Engine {
             let key = app.to_lowercase();
             self.app_modes.insert(key.clone(), sess.mode);
             // secure input 中（パスワード欄など）は永続化の通知をしない。記憶はメモリ上にだけ残る
-            if !sess.secure_input
+            if !sess.effective_secure_input()
                 && let Some(observer) = &self.mode_observer
             {
                 observer.on_mode_remembered(&key, sess.mode);
@@ -2407,21 +2425,18 @@ impl Engine {
             Self::discard_recent_commits(&mut sess);
         }
         if let Some(secure) = ctx.secure_input {
-            if secure != sess.secure_input {
-                // secure input の出入りをまたいで、確定した語を持ち越さない
-                sess.last_word = None;
-                sess.next_words.clear();
-                Self::discard_recent_commits(&mut sess);
-            }
+            let was = sess.effective_secure_input();
             sess.secure_input = secure;
-            if secure {
+            let now = sess.effective_secure_input();
+            if was != now {
+                // secure input の出入りをまたいで、確定した語を持ち越さない
+                Self::enter_or_leave_secret(&mut sess);
+            }
+            if now {
                 sess.left_context.clear();
-                sess.last_word = None;
-                sess.next_words.clear();
-                Self::discard_recent_commits(&mut sess);
             }
         }
-        if !sess.secure_input
+        if !sess.effective_secure_input()
             && let Some(st) = &ctx.surrounding_text
         {
             let end = utf16::utf16_to_char_index(&st.text, st.cursor).unwrap_or(0);
@@ -2754,6 +2769,16 @@ impl Engine {
                 // 入力中・変換中の内容を先に確定してから、そのまま確定する（全角スペースなど）
                 self.commit_all(sess, commit);
                 commit.push_str(&text);
+                true
+            }
+            Action::ToggleSecret => {
+                // 入力中・変換中の内容はそのまま。以後の確定・文脈を secure input と同じ扱いにする
+                sess.manual_secret = !sess.manual_secret;
+                Self::enter_or_leave_secret(sess);
+                if sess.manual_secret {
+                    sess.left_context.clear();
+                }
+                self.announce_session(sess);
                 true
             }
             Action::ToggleLive => {
@@ -3337,7 +3362,7 @@ impl Engine {
             .collect();
         commit.push_str(&surface);
         // secure input 中は文脈を持たない（`set_context` と同じ）
-        if !sess.secure_input {
+        if !sess.effective_secure_input() {
             let mut left = std::mem::take(&mut sess.left_context);
             left.push_str(&surface);
             sess.left_context = tail_chars(&left, LEFT_CONTEXT_CHARS);
@@ -3373,14 +3398,14 @@ impl Engine {
 
     /// 遡及再評価を使ってよい状況か（設定が有効で、secure input でなく、学習を止める状況でもない）
     fn retro_allowed(&self, sess: &Session) -> bool {
-        if !self.config.retro_review || sess.secure_input {
+        if !self.config.retro_review || sess.effective_secure_input() {
             return false;
         }
         match &self.observer {
             Some(observer) => observer.allows_retro_review(&CommitContext {
                 session_id: &sess.id,
                 app_id: sess.app_id.as_deref(),
-                secure_input: sess.secure_input,
+                secure_input: sess.effective_secure_input(),
             }),
             None => true,
         }
@@ -3511,7 +3536,7 @@ impl Engine {
             let ctx = CommitContext {
                 session_id: &sess.id,
                 app_id: sess.app_id.as_deref(),
-                secure_input: sess.secure_input,
+                secure_input: sess.effective_secure_input(),
             };
             for (r, _) in &candidates {
                 observer.on_fuzzy_shown(&ctx, &last.reading, r);
@@ -3556,7 +3581,7 @@ impl Engine {
             replace_len_utf16: 0,
             text: String::new(),
         };
-        if sess.secure_input || !self.config.retro_review {
+        if sess.effective_secure_input() || !self.config.retro_review {
             return none;
         }
         let Some(offer) = sess.retro_offer.take() else {
@@ -3570,7 +3595,7 @@ impl Engine {
             let ctx = CommitContext {
                 session_id: &sess.id,
                 app_id: sess.app_id.as_deref(),
-                secure_input: sess.secure_input,
+                secure_input: sess.effective_secure_input(),
             };
             observer.on_commit(
                 &ctx,
@@ -3603,7 +3628,7 @@ impl Engine {
         let ctx = CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         };
         observer.on_fuzzy_adopted(&ctx, typed, corrected);
     }
@@ -3611,7 +3636,7 @@ impl Engine {
     /// 変換を経て確定した文節を observer（学習など）へ通知する
     fn notify_commit(&self, sess: &mut Session, committed: &[Segment]) {
         // secure input 中の確定語は、直前の語としても学習としても残さない
-        let secure = sess.secure_input;
+        let secure = sess.effective_secure_input();
         if secure {
             sess.last_word = None;
             sess.next_words.clear();
@@ -3661,7 +3686,7 @@ impl Engine {
         let ctx = CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         };
         observer.on_commit(&ctx, &segments);
     }
@@ -3725,7 +3750,7 @@ impl Engine {
         let ctx = CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         };
         let backend_candidates = self.backend.predict(&ctx, &prefix, &left, CANDIDATE_LIMIT);
         if backend_candidates.is_empty() {
@@ -4984,7 +5009,7 @@ impl Engine {
         }
         sess.keep_next_words = false;
         sess.next_words.clear();
-        if !self.config.next_word_enabled || sess.secure_input {
+        if !self.config.next_word_enabled || sess.effective_secure_input() {
             return;
         }
         let Some(prev) = sess.last_word.clone() else {
@@ -4993,7 +5018,7 @@ impl Engine {
         let ctx = CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         };
         let limit = self.config.next_word_count.clamp(1, 10);
         sess.next_words = self.backend.predict_next(&ctx, &prev, limit);
@@ -5044,7 +5069,7 @@ impl Engine {
         let ctx = CommitContext {
             session_id: &sess.id,
             app_id: sess.app_id.as_deref(),
-            secure_input: sess.secure_input,
+            secure_input: sess.effective_secure_input(),
         };
         for (typed, corrected) in &fresh {
             observer.on_fuzzy_shown(&ctx, typed, corrected);

@@ -304,6 +304,11 @@ pub fn assignable_actions() -> Vec<KeymapActionInfo> {
     add("ToHankaku", "半角化", vec![Converting]);
     add("CycleForm", "表記を順に切り替える", both());
     add("ToggleLive", "ライブ変換のオン/オフ", both());
+    add(
+        "ToggleSecret",
+        "シークレットモードのオン/オフ（学習しない）",
+        both(),
+    );
     add("ToggleMode", "入力モードの切り替え", both());
     add("CommitAndPassThrough", "確定してキーをアプリへ渡す", both());
     add("SuggestNext", "サジェストの次を選ぶ", vec![Composing]);
