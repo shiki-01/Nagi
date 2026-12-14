@@ -98,6 +98,9 @@ pub enum Action {
     SuggestNext,
     /// 入力中のサジェストの前の候補を選ぶ（Composing でサジェスト表示中の ↑。先頭の前は未選択）
     SuggestPrev,
+    /// スタイル変換（範囲 × LLM。設計書 §4.12）を、`[[style.actions]]` の `id` で指定して実行する。
+    /// 設定の書式は `StyleAction(formalize)`（`StyleAction:formalize` も受け付ける）
+    StyleAction(String),
     /// キーを消費するだけで何もしない
     NoOp,
 }
@@ -148,6 +151,7 @@ impl fmt::Display for Action {
             Action::Reconvert => write!(f, "Reconvert"),
             Action::SuggestNext => write!(f, "SuggestNext"),
             Action::SuggestPrev => write!(f, "SuggestPrev"),
+            Action::StyleAction(id) => write!(f, "StyleAction({id})"),
             Action::NoOp => write!(f, "NoOp"),
         }
     }
@@ -162,6 +166,10 @@ mod tests {
         assert_eq!(Action::Insert('a').to_string(), "Insert('a')");
         assert_eq!(Action::StartConvert.to_string(), "StartConvert");
         assert_eq!(Action::Commit.to_string(), "Commit");
+        assert_eq!(
+            Action::StyleAction("formalize".into()).to_string(),
+            "StyleAction(formalize)"
+        );
     }
 
     #[test]

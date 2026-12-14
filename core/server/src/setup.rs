@@ -155,6 +155,26 @@ pub fn engine_config_from(config: &Config) -> (EngineConfig, Vec<Event>) {
         )
         .collect();
     bindings.sort_by(|a, b| a.1.cmp(&b.1));
+    // スタイル変換の `keybind`: 利用者が同じキーを `[keymap.*]` で割り当てていなければ登録する
+    for def in &config.style.actions {
+        let Some(keybind) = def.keybind.as_deref() else {
+            continue;
+        };
+        let canon = |k: &str| nagi_engine::canonical_key(k).unwrap_or_else(|| k.to_string());
+        let wanted = canon(keybind);
+        for context in [KeyContext::Composing, KeyContext::Converting] {
+            if !bindings
+                .iter()
+                .any(|(c, k, _)| *c == context && canon(k) == wanted)
+            {
+                bindings.push((
+                    context,
+                    keybind.to_string(),
+                    format!("StyleAction({})", def.id),
+                ));
+            }
+        }
+    }
     // 未知のプリセット名は標準として扱う（行番号つきの警告は設定の読み込み（`nagi_config::parse`）が出す）
     let (keymap, warnings) = nagi_engine::KeyMap::with_preset(&config.keymap.preset, &bindings);
     let events = warnings
@@ -211,6 +231,7 @@ pub fn engine_config_from(config: &Config) -> (EngineConfig, Vec<Event>) {
             romaji_carryover: config.input.romaji_carryover,
             glide_input: config.input.glide,
             auto_space_alpha: config.input.auto_space_alpha,
+            persona: Some(config.profile.persona.trim().to_string()).filter(|p| !p.is_empty()),
             space_width: match config.input.space_width {
                 nagi_config::SpaceWidth::Half => nagi_engine::SpaceWidth::Half,
                 nagi_config::SpaceWidth::Full => nagi_engine::SpaceWidth::Full,

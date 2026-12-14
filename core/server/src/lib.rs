@@ -43,6 +43,7 @@ pub mod server;
 pub mod settings;
 pub mod setup;
 pub mod stderr_log;
+pub mod style;
 pub mod suppress;
 pub mod update_check;
 pub mod update_manual;

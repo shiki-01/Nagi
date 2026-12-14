@@ -1131,6 +1131,95 @@ impl Default for UpdateSection {
     }
 }
 
+/// スタイル変換のアクション 1 件（`[[style.actions]]`。設計書 §4.12）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StyleActionDef {
+    /// アクションの識別子（`StyleAction(<id>)` のキー割当で使う。例: `formalize`）。空は不可・重複は先勝ち。
+    pub id: String,
+    /// 表示名（例: 敬語化）。
+    pub name: String,
+    /// 指示文。`{text}`（変換対象）が必須。`{persona}`（`profile.persona`）は任意。
+    pub prompt: String,
+    /// 既定のキー割当（例: `Ctrl+T`）。キーマップの Composing / Converting へ自動で登録する
+    /// （`[keymap.*]` の明示指定が優先）。既定: 未指定。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keybind: Option<String>,
+    /// 使うモデル。省略または `"style"` なら `style.model_path`、それ以外は個別の GGUF パス。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// スタイル変換のセクション（`[style]`。Phase 4）。
+///
+/// 設計書 §4.12 の `[[style]]` は、モデルの設定と同居させるため `[[style.actions]]` として持つ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StyleSection {
+    /// スタイル変換用の指示追従 GGUF モデルのパス。既定: 未指定（スタイル変換は無効）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_path: Option<String>,
+    /// 最後の使用からこの秒数アイドルが続いたらモデルを解放する。既定: 300。
+    pub unload_after_sec: u64,
+    /// 生成する最大トークン数。既定: 256。
+    pub max_tokens: u32,
+    /// アクションの定義。空 `id`・`{text}` の無い指示文・重複 `id` は警告のうえ無視される（[`parse`]）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<StyleActionDef>,
+}
+
+impl Default for StyleSection {
+    fn default() -> Self {
+        StyleSection {
+            model_path: None,
+            unload_after_sec: 300,
+            max_tokens: 256,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl StyleActionDef {
+    /// この定義が使えない理由（使えるなら `None`）。
+    fn problem(&self) -> Option<&'static str> {
+        if self.id.trim().is_empty() {
+            Some("id が空です")
+        } else if !self.prompt.contains("{text}") {
+            Some("prompt に {text} がありません")
+        } else {
+            None
+        }
+    }
+}
+
+impl StyleSection {
+    /// 使えないアクション（空 `id`・`{text}` の無い指示文・重複 `id`）を取り除き、
+    /// 取り除いたものの (添字, 理由) を返す。
+    fn drop_invalid_actions(&mut self) -> Vec<(usize, String)> {
+        let mut dropped = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut index = 0;
+        self.actions.retain(|a| {
+            let i = index;
+            index += 1;
+            let reason = match a.problem() {
+                Some(p) => Some(p.to_string()),
+                None if !seen.insert(a.id.clone()) => {
+                    Some(format!("id が重複しています: {}", a.id))
+                }
+                None => None,
+            };
+            if let Some(r) = reason {
+                dropped.push((i, r));
+                false
+            } else {
+                true
+            }
+        });
+        dropped
+    }
+}
+
 /// タスクバー（入力インジケーター）・言語バーのアイコンの色（`windows.indicator_icon`。H-115）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1282,6 +1371,8 @@ pub struct Config {
     pub apps: AppsSection,
     /// Windows のフロントエンド専用のセクション。
     pub windows: WindowsSection,
+    /// スタイル変換セクション。
+    pub style: StyleSection,
 }
 
 impl Config {
@@ -1531,6 +1622,7 @@ const KNOWN_KEYS: &[&str] = &[
     "update",
     "apps",
     "windows",
+    "style",
 ];
 
 /// `[input.fuzzy]` の既知キー。
@@ -1610,6 +1702,7 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
         "snippet" => &["enabled"],
         "keymap" => &["preset", "composing", "converting"],
         "update" => &["auto_check", "check_url"],
+        "style" => &["model_path", "unload_after_sec", "max_tokens", "actions"],
         "apps" => &[
             "code_mode",
             "chat_mode",
@@ -1707,7 +1800,7 @@ pub fn parse(source: &str) -> Result<(Config, Vec<Issue>), Vec<Issue>> {
         Err(e) => return Err(vec![syntax_error(&e, "TOML の構文エラー")]),
     };
     // 2. 型・値（enum の未知の値など）。span から値の行が分かる
-    let config: Config = match toml::from_str(source) {
+    let mut config: Config = match toml::from_str(source) {
         Ok(c) => c,
         Err(e) => return Err(vec![syntax_error(&e, "設定の値が不正です")]),
     };
@@ -1731,6 +1824,14 @@ pub fn parse(source: &str) -> Result<(Config, Vec<Issue>), Vec<Issue>> {
                 config.keymap.preset,
                 KEYMAP_PRESETS.join(" / ")
             ),
+        });
+    }
+    // 3c. 使えないスタイルアクション（警告。そのアクションだけ無視する）
+    for (i, reason) in config.style.drop_invalid_actions() {
+        issues.push(Issue {
+            line: locate(source, "style.actions"),
+            severity: Severity::Warning,
+            message: format!("style.actions の {} 件目を無視します: {reason}", i + 1),
         });
     }
     // 4. 値の範囲検査（メッセージの先頭が `section.key`）
@@ -1835,6 +1936,62 @@ pub fn config_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_defaults() {
+        let style = Config::default().style;
+        assert_eq!(style.model_path, None);
+        assert_eq!(style.unload_after_sec, 300);
+        assert_eq!(style.max_tokens, 256);
+        assert!(style.actions.is_empty());
+    }
+
+    #[test]
+    fn style_actions_parse_and_drop_invalid() {
+        let src = r#"
+[style]
+model_path = "/m/i.gguf"
+unload_after_sec = 60
+max_tokens = 128
+
+[[style.actions]]
+id = "formalize"
+name = "敬語化"
+prompt = "丁寧に: {text}"
+keybind = "Ctrl+T"
+model = "style"
+
+[[style.actions]]
+id = ""
+prompt = "{text}"
+
+[[style.actions]]
+id = "nope"
+prompt = "no placeholder"
+
+[[style.actions]]
+id = "formalize"
+prompt = "dup {text}"
+"#;
+        let (config, issues) = parse(src).expect("警告のみ");
+        assert_eq!(config.style.model_path.as_deref(), Some("/m/i.gguf"));
+        assert_eq!(config.style.unload_after_sec, 60);
+        assert_eq!(config.style.max_tokens, 128);
+        assert_eq!(config.style.actions.len(), 1);
+        let a = &config.style.actions[0];
+        assert_eq!(
+            (a.id.as_str(), a.keybind.as_deref()),
+            ("formalize", Some("Ctrl+T"))
+        );
+        let warns: Vec<_> = issues
+            .iter()
+            .filter(|i| i.message.contains("style.actions"))
+            .collect();
+        assert_eq!(warns.len(), 3);
+        assert!(warns.iter().all(|w| w.severity == Severity::Warning));
+        // 未知キーは警告だが style.* は既知
+        assert!(!issues.iter().any(|i| i.message.contains("未知のキー")));
+    }
 
     #[test]
     fn test_default_config() {

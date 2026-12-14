@@ -168,6 +168,8 @@ pub struct EngineConfig {
     pub auto_space_alpha: bool,
     /// 未入力のときの Space で入れるスペースの幅（`input.space_width`）
     pub space_width: SpaceWidth,
+    /// スタイル変換の `{persona}` に展開する人物像（`profile.persona`。空は `None`）
+    pub persona: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -197,11 +199,12 @@ impl Default for EngineConfig {
             auto_english: AutoEnglishMode::default(),
             auto_space_alpha: false,
             space_width: SpaceWidth::Half,
+            persona: None,
         }
     }
 }
 
-/// 状態の種類（設計書 §4.3）。`RangeSelecting` / `StyleAction` は Phase 3 / 4 まで到達しない
+/// 状態の種類（設計書 §4.3）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateKind {
     /// 未入力
@@ -210,9 +213,9 @@ pub enum StateKind {
     Composing,
     /// 変換中（注目文節あり）
     Converting,
-    /// 2 文節以上の範囲選択（未実装）
+    /// 2 文節以上の範囲選択
     RangeSelecting,
-    /// スタイル変換の実行中（未実装）
+    /// スタイル変換の実行中（`Action::StyleAction`。結果の反映・Esc で抜ける）
     StyleAction,
 }
 
@@ -244,6 +247,8 @@ struct Conv {
     /// 選択中の候補の分割へ丸ごと置き換えて `None` にする（`ensure_segmented`）
     sentence_alternatives: Option<Vec<Vec<Segment>>>,
 }
+
+mod style;
 
 enum State {
     Direct,
@@ -344,6 +349,12 @@ struct Session {
     retro_fresh: bool,
     /// 直近に通知した遡及再評価の修正候補（`accept_retro_review` で採用できる）
     retro_offer: Option<RetroOffer>,
+    /// 実行中のスタイル変換（`Some` の間が `StateKind::StyleAction`）
+    style_run: Option<style::StyleRun>,
+    /// スタイル変換の実行ごとに増える番号（`StyleRequest::revision`）
+    style_seq: u64,
+    /// まだ `take_style_request` で取り出されていないスタイル変換の要求
+    style_request: Option<crate::style::StyleRequest>,
 }
 
 impl Session {
@@ -848,6 +859,9 @@ impl Engine {
             recent_commits: Vec::new(),
             retro_fresh: false,
             retro_offer: None,
+            style_run: None,
+            style_seq: 0,
+            style_request: None,
         }
     }
 
@@ -924,6 +938,7 @@ impl Engine {
     ) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
+        sess.style_run = None;
         sess.last_commit = None;
         let had_auto_space = std::mem::take(&mut sess.auto_space);
         let mut commit = String::new();
@@ -1361,6 +1376,7 @@ impl Engine {
     pub fn focus_out(&mut self, session_id: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
+        sess.style_run = None;
         let mut commit = String::new();
         self.commit_all(&mut sess, &mut commit);
         Self::drop_auto_space(&mut sess, &mut commit);
@@ -1377,6 +1393,7 @@ impl Engine {
     pub fn reset(&mut self, session_id: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
+        sess.style_run = None;
         sess.state = State::Direct;
         sess.composer.clear();
         sess.auto_space = false;
@@ -2016,6 +2033,7 @@ impl Engine {
                     kind: SegmentKind::Japanese,
                     candidates: None,
                     chunk_id: 0,
+                    original: None,
                 }],
             );
         }
@@ -2067,6 +2085,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: None,
                 chunk_id: 0,
+                original: None,
             }],
         );
         commit.push_str(&item.surface);
@@ -2299,6 +2318,7 @@ impl Engine {
                         kind: SegmentKind::Japanese,
                         candidates: None,
                         chunk_id: id,
+                        original: None,
                     });
                 }
             } else {
@@ -2317,6 +2337,7 @@ impl Engine {
     ) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
+        sess.style_run = None;
         sess.composer.clear();
         sess.state = State::Direct;
         sess.auto_space = false;
@@ -2332,6 +2353,7 @@ impl Engine {
                         kind: s.kind,
                         candidates: None,
                         chunk_id: i as u32,
+                        original: None,
                     })
                     .collect();
                 let focus = (params.focus.unwrap_or(0) as usize).min(segments.len() - 1);
@@ -2369,6 +2391,7 @@ impl Engine {
     /// 再変換はできないが表示・編集はできる）
     pub fn reconvert(&mut self, session_id: &str, text: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
+        sess.style_run = None;
         let mut commit = String::new();
         self.commit_all(&mut sess, &mut commit);
         Self::drop_auto_space(&mut sess, &mut commit);
@@ -2386,6 +2409,7 @@ impl Engine {
                         kind: SegmentKind::Japanese,
                         candidates: None,
                         chunk_id: i as u32,
+                        original: None,
                     })
                     .collect()
             };
@@ -2634,6 +2658,7 @@ impl Engine {
         let sess = self.sessions.get(session_id)?;
         Some(SessionSnapshot {
             state: match sess.state {
+                _ if sess.style_run.is_some() => StateKind::StyleAction,
                 State::Direct => StateKind::Direct,
                 State::Composing => StateKind::Composing,
                 State::Converting(ref conv) if conv.range_anchor.is_some() => {
@@ -2681,6 +2706,10 @@ impl Engine {
             State::Converting(_) => KeyContext::Converting,
         };
         let mut action = self.keymap.resolve(ctx, sess.mode, key);
+        if sess.style_run.is_some() {
+            Self::style_busy_key(sess, action.as_ref());
+            return true;
+        }
         // サジェスト表示中は、既定の割当（Tab = Predict / ↑↓ = NoOp）をサジェストの選択に読み替える
         // （キーマップで上書きされたキーは `suggest_action` が `None` を返すので上書きが優先）
         if ctx == KeyContext::Composing
@@ -2740,6 +2769,11 @@ impl Engine {
 
     /// Action を適用する。戻り値は「キーを消費したか」
     fn apply(&self, sess: &mut Session, action: Action, commit: &mut String) -> bool {
+        // スタイル変換の実行中は Cancel だけを受け付ける（タッチ操作もここを通る）
+        if sess.style_run.is_some() {
+            Self::style_busy_key(sess, Some(&action));
+            return true;
+        }
         match action {
             Action::SetMode(mode) => {
                 self.commit_all(sess, commit);
@@ -2795,6 +2829,7 @@ impl Engine {
                 true
             }
             Action::NoOp => true,
+            Action::StyleAction(id) => self.start_style(sess, id),
             Action::Insert(c) => {
                 self.insert_char(sess, c, commit);
                 true
@@ -2983,6 +3018,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: None,
                 chunk_id: 0, // あとで振り直す
+                original: None,
             })
             .collect();
         (segments, valid)
@@ -3007,6 +3043,10 @@ impl Engine {
     }
 
     fn apply_converting(&self, sess: &mut Session, action: Action, commit: &mut String) {
+        // スタイル変換の結果（Styled）に注目して Backspace / Esc: 変換前へ戻す（Undo）
+        if matches!(action, Action::Backspace | Action::Cancel) && Self::undo_styled(sess) {
+            return;
+        }
         // 文全体N-best（メガ文節）の表示中は、表示上の注目文節が文全体なので、注目文節までの
         // 確定はすべての確定になる（下の ensure_segmented で文節に分かれる前に判定する）
         let whole_sentence = matches!(
@@ -3138,6 +3178,7 @@ impl Engine {
             kind: SegmentKind::Japanese,
             candidates: Some(CandidateSet { items, selected: 0 }),
             chunk_id: range.start as u32,
+            original: None,
         };
         conv.segments.splice(range, [new_segment]);
         for (i, s) in conv.segments.iter_mut().enumerate() {
@@ -3769,6 +3810,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: Some(CandidateSet { items, selected: 0 }),
                 chunk_id: 0,
+                original: None,
             }],
             focus: 0,
             visible: true,
@@ -3943,6 +3985,7 @@ impl Engine {
                         kind: SegmentKind::Japanese,
                         candidates: None,
                         chunk_id: segments.len() as u32,
+                        original: None,
                     });
                 }
                 (PieceKind::Japanese, Start::HankakuKana) => {
@@ -3954,6 +3997,7 @@ impl Engine {
                         kind: SegmentKind::Japanese,
                         candidates: None,
                         chunk_id: segments.len() as u32,
+                        original: None,
                     });
                 }
                 (kind, Start::ZenkakuAlnum | Start::HankakuAlnum) => {
@@ -3977,6 +4021,7 @@ impl Engine {
                         },
                         candidates: None,
                         chunk_id: segments.len() as u32,
+                        original: None,
                     });
                 }
                 (PieceKind::Japanese, Start::Hiragana) | (PieceKind::Literal, _) => {
@@ -4044,6 +4089,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: None,
                 chunk_id: 0,
+                original: None,
             }],
             focus: 0,
             visible: true,
@@ -4088,6 +4134,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: None,
                 chunk_id: 0,
+                original: None,
             }],
             focus: 0,
             visible: true,
@@ -4140,6 +4187,7 @@ impl Engine {
                 kind: SegmentKind::Japanese,
                 candidates: None,
                 chunk_id: 0,
+                original: None,
             }],
             focus: 0,
             visible: true,
@@ -4201,6 +4249,7 @@ impl Engine {
                     kind: SegmentKind::Japanese,
                     candidates: None,
                     chunk_id: i as u32,
+                    original: None,
                 })
                 .collect();
             let surface: String = segments.iter().map(|s| s.surface.as_str()).collect();
@@ -4240,6 +4289,7 @@ impl Engine {
                     kind: SegmentKind::Japanese,
                     candidates: None,
                     chunk_id: 0,
+                    original: None,
                 }]);
             }
         }
@@ -4271,6 +4321,7 @@ impl Engine {
                     kind: SegmentKind::Japanese,
                     candidates: None,
                     chunk_id: 0,
+                    original: None,
                 }]);
             }
         }
@@ -4287,6 +4338,7 @@ impl Engine {
                     kind: SegmentKind::Japanese,
                     candidates: None,
                     chunk_id: 0,
+                    original: None,
                 }]);
             }
         }
@@ -4299,6 +4351,7 @@ impl Engine {
             kind: SegmentKind::Japanese,
             candidates: Some(CandidateSet { items, selected: 0 }),
             chunk_id: 0,
+            original: None,
         };
         Some(Conv {
             segments: vec![mega],
@@ -4313,8 +4366,7 @@ impl Engine {
         let State::Converting(conv) = &sess.state else {
             return;
         };
-        let pieces: Vec<Piece> = conv
-            .segments
+        let pieces: Vec<Piece> = Self::expand_styled(&conv.segments)
             .iter()
             .map(|s| Piece {
                 kind: match s.kind {
@@ -4646,6 +4698,7 @@ impl Engine {
                 kind,
                 candidates: None,
                 chunk_id: range.start as u32,
+                original: None,
             };
             conv.segments.splice(range, [new_segment]);
             for (i, s) in conv.segments.iter_mut().enumerate() {
@@ -4710,6 +4763,7 @@ impl Engine {
             kind: SegmentKind::Japanese,
             candidates: None,
             chunk_id: range.start as u32,
+            original: None,
         };
         conv.segments.splice(range, [new_segment]);
         for (i, s) in conv.segments.iter_mut().enumerate() {
@@ -4757,6 +4811,7 @@ impl Engine {
             kind,
             candidates: None,
             chunk_id: range.start as u32,
+            original: None,
         };
         conv.segments.splice(range, [new_segment]);
         for (i, s) in conv.segments.iter_mut().enumerate() {
@@ -4819,6 +4874,7 @@ impl Engine {
             kind: SegmentKind::Japanese,
             candidates: None,
             chunk_id: f as u32,
+            original: None,
         }];
         if !tail.is_empty() {
             let tail_left = tail_chars(&format!("{left}{focus_surface}"), LEFT_CONTEXT_CHARS);
@@ -4837,6 +4893,7 @@ impl Engine {
                         kind: SegmentKind::Japanese,
                         candidates: None,
                         chunk_id: 0,
+                        original: None,
                     });
                 }
             } else {

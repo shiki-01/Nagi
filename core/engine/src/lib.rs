@@ -13,6 +13,7 @@ pub mod keymap;
 pub mod keymap_info;
 pub mod keys;
 pub mod observer;
+pub mod style;
 pub mod touch;
 
 pub use action::{Action, Direction};
@@ -32,3 +33,4 @@ pub use keymap_info::{
 };
 pub use keys::{KeyParseError, key_from_text, parse_key};
 pub use observer::{CommitContext, CommitObserver, CommittedSegment, ModeObserver};
+pub use style::{StyleApplyOutcome, StyleBackend, StyleRequest};

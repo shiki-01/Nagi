@@ -492,6 +492,29 @@ auto_check = true
 # 既定: 未指定
 # check_url = "https://nagi.shiki-01.com/updates/macos/latest.json"
 
+[style]
+# スタイル変換（範囲 × LLM アクション。設計書 §4.12）。モデルを置くまで無効
+# スタイル変換用の指示追従 GGUF モデルのパス。既定: 未指定
+# model_path = "~/models/instruct.gguf"
+
+# 最後の使用からこの秒数アイドルが続いたらモデルを解放する。既定: 300
+unload_after_sec = 300
+
+# 生成する最大トークン数。既定: 256
+max_tokens = 256
+
+# アクションの定義（[[style.actions]] を必要な数だけ書く）。
+# prompt には {text}（変換対象。必須）と {persona}（[profile] persona。任意）を使える。
+# keybind は Composing / Converting のキーマップへ自動で登録される（[keymap.*] の指定が優先）。
+# model を省略（または "style"）すると model_path を使い、パスを書くとそのモデルを使う。
+# キーマップからは StyleAction(formalize) のように呼べる
+# [[style.actions]]
+# id = "formalize"
+# name = "敬語化"
+# prompt = "次の文を丁寧な敬語に書き換えてください。{persona}\n{text}"
+# keybind = "Ctrl+T"
+# model = "style"
+
 [windows]
 # Windows のタスクバー（入力インジケーター）・言語バーに出る Nagi のアイコンの色
 # （入力方式の一覧・設定アプリ・セットアップのアイコンは常にカラー）

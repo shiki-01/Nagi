@@ -29,6 +29,7 @@
 //! ```
 
 pub mod gguf;
+pub mod style;
 use std::collections::HashMap;
 
 /// 変換要求
@@ -295,7 +296,7 @@ pub mod llama {
     use std::time::Instant;
 
     /// プロセスで 1 回だけ初期化する llama.cpp のバックエンド（複数のモデルを読み込んでも共有する）
-    fn shared_backend() -> Result<Arc<LlamaBackend>, InferError> {
+    pub(crate) fn shared_backend() -> Result<Arc<LlamaBackend>, InferError> {
         static BACKEND: OnceLock<Result<Arc<LlamaBackend>, String>> = OnceLock::new();
         BACKEND
             .get_or_init(|| {

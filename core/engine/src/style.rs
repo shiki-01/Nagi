@@ -1,0 +1,41 @@
+//! スタイル変換（範囲 × LLM アクション。設計書 §4.9・§4.12）の、エンジンとバックエンドの境界。
+//!
+//! エンジンは `Action::StyleAction(id)` を受けると [`StyleRequest`] を積み（[`crate::Engine::take_style_request`]）、
+//! 呼び出し側（サーバー）が [`StyleBackend::transform`] をバックグラウンドで実行して、結果を
+//! [`crate::Engine::apply_style_result`] へ返す。推論はエンジンの外にあるので、キー入力は待たされない。
+
+/// スタイル変換 1 回の要求（エンジンが作り、バックエンドが [`StyleBackend::transform`] で処理する）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleRequest {
+    /// 要求元のセッション
+    pub session_id: String,
+    /// 結果を `apply_style_result` へ返すときの照合用。セッションごとの実行ごとに増える
+    pub revision: u64,
+    /// `[[style.actions]]` の `id`
+    pub style_id: String,
+    /// 変換対象のテキスト（表記の連結）
+    pub text: String,
+    /// `{persona}` に展開する人物像（`profile.persona`）
+    pub persona: Option<String>,
+    /// secure input / 手動シークレット中か（バックエンドはログ・キャッシュに入力内容を残さない）
+    pub secure_input: bool,
+}
+
+/// スタイル変換のバックエンド（LLM。テストではモックに差し替える）
+pub trait StyleBackend: Send + Sync + std::panic::RefUnwindSafe {
+    /// 定義済みのスタイルアクションの `id`（モデルの有無は問わない）
+    fn style_ids(&self) -> Vec<String>;
+    /// `style_id` がいま実行できるか（定義があり、モデルが置かれている）
+    fn is_available(&self, style_id: &str) -> bool;
+    /// テキストを変換する。失敗の文言は利用者向けの通知にそのまま出る（入力内容を含めない）
+    fn transform(&self, req: &StyleRequest) -> Result<String, String>;
+}
+
+/// `apply_style_result` の結果
+#[derive(Debug)]
+pub struct StyleApplyOutcome {
+    /// プリエディットの差分（`update_preedit` として届ける）
+    pub result: nagi_protocol::methods::ProcessKeyResult,
+    /// 失敗したときの通知文言（元のテキストへ戻してある）
+    pub error: Option<String>,
+}

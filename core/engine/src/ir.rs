@@ -41,6 +41,8 @@ pub struct Segment {
     pub candidates: Option<CandidateSet>,
     /// ライブ変換の再変換単位（Phase 2 まで連番）
     pub chunk_id: u32,
+    /// `Styled`（スタイル変換結果）のとき、変換前のセグメント列（Undo 用。それ以外は `None`）
+    pub original: Option<Vec<Segment>>,
 }
 
 impl Segment {
@@ -52,6 +54,7 @@ impl Segment {
             kind,
             candidates: None,
             chunk_id,
+            original: None,
         }
     }
 }
@@ -218,6 +221,7 @@ mod tests {
             kind,
             candidates: None,
             chunk_id: 0,
+            original: None,
         }
     }
 

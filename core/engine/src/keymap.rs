@@ -646,6 +646,19 @@ fn form_key(key: &KeyEvent) -> Option<Action> {
 /// `SelectCand` は `SelectCand:1`〜`SelectCand:9`。`CommitPartial` は `CommitFocused` の別名（設計書 §4.9 の名前）。
 /// `Insert` / `InsertText` / `CommitText` / `SetMode` は対象外（挿入・モード切替は上書きの対象外。設計上の判断）
 pub fn parse_action(spec: &str) -> Result<Action, String> {
+    // スタイル変換: `StyleAction(<id>)`（設計書 §4.9。`Display` と同じ書式）と `StyleAction:<id>`
+    let style_id = spec
+        .strip_prefix("StyleAction(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .or_else(|| spec.strip_prefix("StyleAction:"));
+    if let Some(id) = style_id {
+        let id = id.trim();
+        return if id.is_empty() {
+            Err("StyleAction にはスタイルの id が必要です".to_string())
+        } else {
+            Ok(Action::StyleAction(id.to_string()))
+        };
+    }
     let (name, arg) = match spec.split_once(':') {
         Some((n, a)) => (n, Some(a)),
         None => (spec, None),

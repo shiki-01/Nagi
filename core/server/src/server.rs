@@ -5,8 +5,9 @@ use crate::app_modes::AppModeObserver;
 use crate::learning::LearningObserver;
 use crate::runtime::Runtime;
 use crate::setup::{Built, Reloadable, engine_config_from, issue_events, load_user_dict};
+use crate::style::ConfiguredStyleBackend;
 use nagi_dict::{ImportFormat, UserDictionary, import_user_dict};
-use nagi_engine::{ConversionBackend, Engine, EngineConfig};
+use nagi_engine::{ConversionBackend, Engine, EngineConfig, StyleBackend};
 use nagi_protocol::PROTOCOL_VERSION;
 use nagi_protocol::jsonrpc::{
     ErrorObject, Notification, Request, Response, error_code, parse_message,
@@ -69,6 +70,10 @@ pub struct Server {
     runtime: Arc<Runtime>,
     reload: Reloadable,
     initial_mode: InputMode,
+    /// スタイル変換のバックエンド。`from_built` / `new` では設定に従う実装、テストでは差し替える
+    style: Arc<dyn StyleBackend>,
+    /// `style` が設定に従う実装のとき、設定の再読み込みで更新するための同じ実体
+    style_config: Option<Arc<ConfiguredStyleBackend>>,
     initialized: bool,
     shutdown: bool,
 }
@@ -110,6 +115,7 @@ fn params_or_default<T: DeserializeOwned + Default>(req: &Request) -> Result<T, 
 impl Server {
     /// 変換バックエンドだけを指定して作る（学習・設定・ユーザー辞書なし。テスト・簡易用）
     pub fn new(backend: Arc<dyn ConversionBackend>, _profile: &str, config: EngineConfig) -> Self {
+        let configured = Arc::new(ConfiguredStyleBackend::new(&Default::default()));
         Server {
             initial_mode: config.initial_mode,
             engine: Arc::new(Mutex::new(Engine::new(backend, config))),
@@ -118,6 +124,8 @@ impl Server {
             retro_gen: Arc::default(),
             runtime: Runtime::detached(false),
             reload: Reloadable::detached(),
+            style: configured.clone(),
+            style_config: Some(configured),
             initialized: false,
             shutdown: false,
         }
@@ -129,6 +137,7 @@ impl Server {
         for e in keymap_events {
             built.runtime.push_event(e);
         }
+        let configured = Arc::new(ConfiguredStyleBackend::new(&built.config.style));
         let mut engine = Engine::new(built.pipeline.clone(), config.clone());
         engine.set_commit_observer(Arc::new(LearningObserver::new(built.runtime.clone())));
         // アプリごとの入力モードの記憶（保存済みを戻し、切り替えを保存先へ通知する）
@@ -142,8 +151,58 @@ impl Server {
             retro_gen: Arc::default(),
             runtime: built.runtime,
             reload: built.reload,
+            style: configured.clone(),
+            style_config: Some(configured),
             initialized: false,
             shutdown: false,
+        }
+    }
+
+    /// スタイル変換のバックエンドを差し替える（テスト用。設定の再読み込みでは更新されなくなる）
+    pub fn with_style_backend(mut self, style: Arc<dyn StyleBackend>) -> Self {
+        self.style = style;
+        self.style_config = None;
+        self
+    }
+
+    /// エンジンが積んだスタイル変換の要求を、バックグラウンドのスレッドで実行する。
+    /// 完了したら結果を反映し、`update_preedit`（失敗時は加えて `notify`）を `event_hook` 経由で届ける。
+    /// 実行中に取り消された・古い結果は、エンジンが破棄する
+    fn dispatch_style_requests(&self) {
+        while let Some(req) = self.engine_lock().take_style_request() {
+            let engine = self.engine.clone();
+            let runtime = self.runtime.clone();
+            let style = self.style.clone();
+            std::thread::spawn(move || {
+                let result = style.transform(&req);
+                let outcome = engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .apply_style_result(&req.session_id, req.revision, result);
+                let Some(outcome) = outcome else { return };
+                let r = outcome.result;
+                if let Some(preedit) = r.preedit {
+                    runtime.push_preedit_update(UpdatePreeditParams {
+                        session_id: req.session_id.clone(),
+                        revision: r.revision,
+                        preedit,
+                    });
+                }
+                if let Some(candidates) = r.candidates {
+                    runtime.push_candidates_update(UpdateCandidatesParams {
+                        session_id: req.session_id.clone(),
+                        revision: r.revision,
+                        candidates,
+                    });
+                }
+                if let Some(message) = outcome.error {
+                    runtime.push_event(crate::runtime::Event {
+                        level: nagi_protocol::methods::NotifyLevel::Warning,
+                        code: "style_error",
+                        message,
+                    });
+                }
+            });
         }
     }
 
@@ -455,6 +514,9 @@ impl Server {
                         self.runtime.push_event(e);
                     }
                     self.runtime.apply_config(&config);
+                    if let Some(style) = &self.style_config {
+                        style.update(&config.style);
+                    }
                     self.runtime.set_config_state(Some(path.clone()), false);
                     if config.conversion.model != self.reload.applied_model {
                         self.runtime.push_event(crate::runtime::Event {
@@ -841,7 +903,11 @@ impl Server {
                     capabilities: ServerCapabilities {
                         reconvert: true,
                         live_conversion: false,
-                        style_conversion: false,
+                        style_conversion: self
+                            .style
+                            .style_ids()
+                            .iter()
+                            .any(|id| self.style.is_available(id)),
                         suppression: Some(true),
                         fuzzy_stats: Some(true),
                         retro_review: Some(true),
@@ -861,6 +927,7 @@ impl Server {
                 let result = self
                     .engine_lock()
                     .process_key(&p.session_id, &p.key_event());
+                self.dispatch_style_requests();
                 self.maybe_schedule_live_conversion(&p.session_id);
                 self.maybe_schedule_composing_candidates(&p.session_id);
                 self.maybe_schedule_retro_review(&p.session_id);
@@ -900,6 +967,7 @@ impl Server {
                 self.require_initialized()?;
                 let p: PerformActionParams = params(req)?;
                 let result = self.engine_lock().perform_action(&p.session_id, &p.action);
+                self.dispatch_style_requests();
                 self.maybe_schedule_live_conversion(&p.session_id);
                 self.maybe_schedule_composing_candidates(&p.session_id);
                 self.maybe_schedule_retro_review(&p.session_id);
