@@ -4,11 +4,9 @@
 //! 上位1件だけを覚えるのではなく、上位 k 件を覚えながら格子を前に進める（k-best Viterbi）。
 //! 連接コスト表・品詞・文節区切りは `convert.rs` と共通（同じ辞書データを使う）。
 
-use crate::bunsetsu::starts_bunsetsu;
 use crate::convert::ConvertedSegment;
-use crate::dictionary::Dictionary;
+use crate::dictionary::{Dictionary, WordIds};
 use crate::overlay::Overlay;
-use crate::pos::Pos;
 use std::collections::{HashMap, HashSet};
 
 /// 文全体の N-best の1候補（文節に区切られたセグメント列）
@@ -28,7 +26,7 @@ enum NSource {
 struct NNode {
     start: usize,
     end: usize,
-    pos_id: u16,
+    ids: WordIds,
     prev: usize,
     source: NSource,
 }
@@ -161,17 +159,16 @@ impl Dictionary {
             order.reverse();
 
             let mut segments: Vec<ConvertedSegment> = Vec::new();
-            let mut prev_pos: Option<Pos> = None;
+            let mut prev: Option<WordIds> = None;
             for &idx in &order {
                 let node = &nodes[idx];
-                let pos = self.pos_of(node.pos_id);
                 let text: String = chars[node.start..node.end].iter().collect();
                 let surface = match node.source {
                     NSource::Entry(i) => self.surface(i).to_string(),
                     NSource::Extra(i) => extras[i].clone(),
                     NSource::Unknown => text.clone(),
                 };
-                if starts_bunsetsu(prev_pos, pos) || segments.is_empty() {
+                if self.starts_bunsetsu(prev, node.ids) || segments.is_empty() {
                     segments.push(ConvertedSegment {
                         reading: text,
                         surface,
@@ -180,7 +177,7 @@ impl Dictionary {
                     last_seg.reading.push_str(&text);
                     last_seg.surface.push_str(&surface);
                 }
-                prev_pos = Some(pos);
+                prev = Some(node.ids);
             }
             let full_surface: String = segments.iter().map(|s| s.surface.as_str()).collect();
             if seen_surface.insert(full_surface) {
@@ -220,7 +217,7 @@ fn push_n_best_edge(
         nodes.push(NNode {
             start,
             end,
-            pos_id,
+            ids: WordIds { lid, rid, pos_id },
             prev,
             source,
         });

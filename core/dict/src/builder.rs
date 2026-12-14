@@ -4,6 +4,7 @@
 use crate::dictionary::{Dictionary, RawParts};
 use crate::error::DictError;
 use crate::pos::sudachi_pos_to_mozc_like;
+use crate::segmenter::{Rule, SegmenterTable, parse_rules};
 use crate::user::to_hiragana;
 use fst::MapBuilder;
 use std::collections::HashMap;
@@ -40,6 +41,8 @@ pub struct DictionaryBuilder {
     pos_def_index: HashMap<String, u16>,
     conn: Vec<u16>,
     conn_n: usize,
+    /// `segmenter.def` の規則（`build` で `pos_defs` に対して表にコンパイルする）
+    segmenter_rules: Option<Vec<Rule>>,
 }
 
 impl DictionaryBuilder {
@@ -145,6 +148,13 @@ impl DictionaryBuilder {
             defs.push(def.to_string());
         }
         self.pos_defs = defs;
+        Ok(())
+    }
+
+    /// Mozc の `segmenter.def` を設定する。設定すると、文節区切りに品詞ヒューリスティックの
+    /// 代わりにこの規則を使う（`build` 時に `id.def` の全品詞に対してコンパイルされる）
+    pub fn set_segmenter_def_text(&mut self, text: &str) -> Result<(), DictError> {
+        self.segmenter_rules = Some(parse_rules(text)?);
         Ok(())
     }
 
@@ -439,6 +449,11 @@ impl DictionaryBuilder {
         let trie_bytes = trie_builder
             .into_inner()
             .map_err(|e| DictError::Build(format!("trie 構築に失敗: {e}")))?;
+        let segmenter = self
+            .segmenter_rules
+            .as_deref()
+            .map(|rules| SegmenterTable::compile(rules, &self.pos_defs))
+            .transpose()?;
         Dictionary::from_parts(RawParts {
             trie_bytes,
             group_offsets,
@@ -451,6 +466,7 @@ impl DictionaryBuilder {
             conn: self.conn,
             conn_n: self.conn_n,
             pos_ids,
+            segmenter,
         })
     }
 }
@@ -492,7 +508,20 @@ pub fn load_mozc_dir(dir: &Path, layout: ConnectionLayout) -> Result<DictionaryB
         &std::fs::read_to_string(dir.join("connection_single_column.txt"))?,
         layout,
     )?;
+    // 文節境界表。無ければ品詞ヒューリスティックにフォールバックする
+    if let Some(text) = read_optional(&dir.join("segmenter.def"))? {
+        builder.set_segmenter_def_text(&text)?;
+    }
     Ok(builder)
+}
+
+/// ファイルが存在すれば内容を返す（無ければ None。それ以外の入出力エラーはエラー）
+fn read_optional(path: &Path) -> Result<Option<String>, DictError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// SudachiDict の語彙CSVファイル群と matrix.def から辞書を構築する

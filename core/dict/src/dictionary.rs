@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! "NAGIDICT" (8B) | version u32
-//! セクション × 10（それぞれ len u64 + 本体）:
+//! セクション × 11（それぞれ len u64 + 本体）:
 //!   1. trie          fst（有限状態トランスデューサ。キー = 読みの UTF-8、値 = 語グループ番号）
 //!   2. group_offsets u32 × (グループ数 + 1)   グループ g の語 = entries[offsets[g]..offsets[g+1]]
 //!   3. lids          u16 × 語数
@@ -17,11 +17,13 @@
 //!   9. conn          u16 × (N × N)            conn[rid_prev * N + lid_next]
 //!  10. pos_ids       u16 × 語数                品詞 ID（`pos_defs` の行番号への参照。連接コスト
 //!                                              ID（lid/rid）とは独立。Mozc 辞書では pos_id = lid）
+//!  11. segmenter    圧縮済み文節境界表（`segmenter.rs`。無ければ空。version 3 で追加）
 //! ```
 //!
 //! 読み込みは、ファイル全体を 1 つのバイト列（`Backing`）として保持し、各セクションはその範囲
 //! （オフセット）として参照するだけにする。配列は要素ごとにリトルエンディアンで読むため
-//! アラインメントを要求せず、形式（version 2）は変えていない。非 Windows の [`Dictionary::load`] は
+//! アラインメントを要求せず、各セクションの並びは version 2 から変えていない（version 3 は 11. を
+//! 足しただけ。version 2 のファイルも読み込め、その場合は文節区切りに品詞ヒューリスティックを使う）。非 Windows の [`Dictionary::load`] は
 //! ファイルを mmap するので、触れたページだけが物理メモリに載り、約 60MB の全量コピーを避けられる
 //! （iOS キーボード拡張のメモリ上限対策。decisions.md H-3 / H-6）。
 //!
@@ -31,13 +33,16 @@
 
 use crate::error::DictError;
 use crate::pos::{Pos, PosClass, PosSub};
+use crate::segmenter::SegmenterTable;
 use fst::Map;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 const MAGIC: &[u8; 8] = b"NAGIDICT";
-const VERSION: u32 = 2;
-const SECTION_COUNT: usize = 10;
+const VERSION: u32 = 3;
+/// 読み込める最小のバージョン（version 2 にはセクション 11 が無い）
+const MIN_VERSION: u32 = 2;
+const SECTION_COUNT: usize = 11;
 
 /// 辞書の 1 語
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +118,9 @@ pub struct Dictionary {
     pos: Vec<Pos>,
     conn_n: usize,
     fallback: FallbackIds,
+    /// 文節境界表（`segmenter.def` 由来）。無ければ品詞ヒューリスティック（`bunsetsu.rs`）。
+    /// 表は小さい（数 KB）ので mmap せず保持する
+    segmenter: Option<SegmenterTable>,
     /// 逆引き索引（表記 → 読み）。`reverse_convert` で最初に使われた時に構築し、以降キャッシュする
     /// （辞書全体を毎回舐めるコストがあるため遅延構築。使わない限りコストは無い）。実データでは
     /// 約300MB規模になるため（G-29 追記）、`release_reverse_index` で明示的に解放できるように
@@ -130,6 +138,14 @@ impl std::fmt::Debug for Dictionary {
     }
 }
 
+/// 経路上の語の ID（文節区切りの判定に使う）
+#[derive(Clone, Copy)]
+pub(crate) struct WordIds {
+    pub lid: u16,
+    pub rid: u16,
+    pub pos_id: u16,
+}
+
 /// 構築用の生データ（読み昇順・重複排除済みを前提にした並び）
 pub(crate) struct RawParts {
     pub trie_bytes: Vec<u8>,
@@ -143,6 +159,7 @@ pub(crate) struct RawParts {
     pub conn: Vec<u16>,
     pub conn_n: usize,
     pub pos_ids: Vec<u16>,
+    pub segmenter: Option<SegmenterTable>,
 }
 
 fn find_fallback(pos_defs: &[String]) -> FallbackIds {
@@ -200,16 +217,23 @@ fn parse_sections(bytes: &[u8]) -> Result<[Range<usize>; SECTION_COUNT], DictErr
         return Err(DictError::Format("マジックが一致しません".into()));
     }
     let version = u32::from_le_bytes(bytes[take(4)?].try_into().expect("4 バイト"));
-    if version != VERSION {
+    if !(MIN_VERSION..=VERSION).contains(&version) {
         return Err(DictError::Format(format!("未対応のバージョン {version}")));
     }
+    // version 2 はセクション 10 個。11 番目は空として扱う
+    let stored = if version == 2 {
+        SECTION_COUNT - 1
+    } else {
+        SECTION_COUNT
+    };
     let mut sections: Vec<Range<usize>> = Vec::with_capacity(SECTION_COUNT);
-    for _ in 0..SECTION_COUNT {
+    for _ in 0..stored {
         let len = u64::from_le_bytes(bytes[take(8)?].try_into().expect("8 バイト"));
         let len = usize::try_from(len)
             .map_err(|_| DictError::Format("セクションが大きすぎます".into()))?;
         sections.push(take(len)?);
     }
+    sections.resize(SECTION_COUNT, pos..pos);
     Ok(sections.try_into().expect("セクション数は固定"))
 }
 
@@ -259,6 +283,10 @@ impl Dictionary {
             p.pos_defs.join("\n").into_bytes(),
             u16s_to_bytes(&p.conn),
             u16s_to_bytes(&p.pos_ids),
+            p.segmenter
+                .as_ref()
+                .map(SegmenterTable::to_bytes)
+                .unwrap_or_default(),
         ];
         Dictionary::from_vec(assemble(&sections))
     }
@@ -296,6 +324,7 @@ impl Dictionary {
             pos_defs,
             conn,
             pos_ids,
+            segmenter,
         ] = parse_sections(bytes)?;
 
         let multiple = |section: &Range<usize>, size: usize, what: &str| {
@@ -348,6 +377,11 @@ impl Dictionary {
         if (0..n_entries).any(|i| u16_at(bytes, &pos_ids, i) as usize >= pos_defs.len()) {
             return Err(DictError::Format("品詞 ID が範囲外です".into()));
         }
+        let segmenter = if segmenter.is_empty() {
+            None
+        } else {
+            Some(SegmenterTable::from_bytes(&bytes[segmenter])?)
+        };
         let pos = pos_defs.iter().map(|d| Pos::parse(d)).collect();
         let fallback = find_fallback(&pos_defs);
         let trie = Map::new(SharedSlice {
@@ -372,6 +406,7 @@ impl Dictionary {
             pos,
             conn_n,
             fallback,
+            segmenter,
             reverse: Mutex::new(None),
         })
     }
@@ -453,6 +488,26 @@ impl Dictionary {
             class: PosClass::Other,
             sub: PosSub::Other,
         })
+    }
+
+    /// 文節境界表（`segmenter.def`）を持つか。無ければ品詞ヒューリスティックで区切る
+    pub fn has_segmenter(&self) -> bool {
+        self.segmenter.is_some()
+    }
+
+    /// `cur` が新しい文節の先頭になるか。`prev` は直前の語（文頭なら None）。
+    /// 文節境界表があればそれ（`is_boundary(prev.rid, cur.lid)`）、無ければ品詞ヒューリスティック
+    pub(crate) fn starts_bunsetsu(&self, prev: Option<WordIds>, cur: WordIds) -> bool {
+        let Some(prev) = prev else {
+            return true;
+        };
+        match &self.segmenter {
+            Some(table) => table.is_boundary(prev.rid, cur.lid),
+            None => crate::bunsetsu::starts_bunsetsu(
+                Some(self.pos_of(prev.pos_id)),
+                self.pos_of(cur.pos_id),
+            ),
+        }
     }
 
     pub(crate) fn pos_defs(&self) -> &[String] {

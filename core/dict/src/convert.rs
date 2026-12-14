@@ -1,9 +1,8 @@
 //! Viterbi による最小変換（`minimal` 経路）と、文節区切り・文節候補の生成。
 
-use crate::bunsetsu::starts_bunsetsu;
-use crate::dictionary::Dictionary;
+use crate::dictionary::{Dictionary, WordIds};
 use crate::overlay::Overlay;
-use crate::pos::{Pos, PosClass};
+use crate::pos::PosClass;
 use std::collections::HashMap;
 
 /// 辞書に無い 1 文字を素通しするときの語コスト
@@ -44,6 +43,7 @@ enum Source {
 struct Node {
     start: usize,
     end: usize,
+    lid: u16,
     rid: u16,
     pos_id: u16,
     word_cost: i32,
@@ -56,6 +56,8 @@ struct Node {
 struct PathWord {
     start: usize,
     end: usize,
+    lid: u16,
+    rid: u16,
     pos_id: u16,
     word_cost: i32,
     source: Source,
@@ -210,12 +212,16 @@ impl Dictionary {
         }
         let path = self.viterbi(reading, &chars, overlay);
         let mut segments: Vec<ConvertedSegment> = Vec::new();
-        let mut prev_pos: Option<Pos> = None;
+        let mut prev: Option<WordIds> = None;
         for w in &path.words {
-            let pos = self.pos_of(w.pos_id);
+            let ids = WordIds {
+                lid: w.lid,
+                rid: w.rid,
+                pos_id: w.pos_id,
+            };
             let text: String = chars[w.start..w.end].iter().collect();
             let surface = self.word_surface(w, &text, &path.extras);
-            if starts_bunsetsu(prev_pos, pos) || segments.is_empty() {
+            if self.starts_bunsetsu(prev, ids) || segments.is_empty() {
                 segments.push(ConvertedSegment {
                     reading: text,
                     surface,
@@ -224,7 +230,7 @@ impl Dictionary {
                 last.reading.push_str(&text);
                 last.surface.push_str(&surface);
             }
-            prev_pos = Some(pos);
+            prev = Some(ids);
         }
         segments
     }
@@ -380,6 +386,7 @@ impl Dictionary {
                     new_nodes.push(Node {
                         start: p,
                         end,
+                        lid,
                         rid: self.rid_of(idx),
                         pos_id: self.pos_id_of(idx),
                         word_cost,
@@ -399,6 +406,7 @@ impl Dictionary {
                         new_nodes.push(Node {
                             start: p,
                             end: p + len,
+                            lid: e.lid,
                             rid: e.rid,
                             pos_id: e.lid,
                             word_cost: i32::from(e.cost),
@@ -415,6 +423,7 @@ impl Dictionary {
             new_nodes.push(Node {
                 start: p,
                 end: p + 1,
+                lid: id,
                 rid: id,
                 pos_id: id,
                 word_cost: cost,
@@ -448,6 +457,8 @@ impl Dictionary {
             words.push(PathWord {
                 start: node.start,
                 end: node.end,
+                lid: node.lid,
+                rid: node.rid,
                 pos_id: node.pos_id,
                 word_cost: node.word_cost,
                 source: node.source,

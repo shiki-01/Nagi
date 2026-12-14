@@ -10,11 +10,9 @@
 //!
 //! 経路が求まれば、辞書の品詞から文節に区切る（[`crate::bunsetsu`]）。経路が無ければ `None`。
 
-use crate::bunsetsu::starts_bunsetsu;
 use crate::convert::ConvertedSegment;
-use crate::dictionary::Dictionary;
+use crate::dictionary::{Dictionary, WordIds};
 use crate::overlay::Overlay;
-use crate::pos::Pos;
 use std::collections::{BTreeMap, HashMap};
 
 /// 仮名の素通し（同一文字）のコスト。辞書語より高くして、語として説明できる経路を優先する
@@ -49,7 +47,7 @@ struct Node {
     /// この語の読み（文字位置の半開区間）と表記（文字位置の半開区間）
     r: (usize, usize),
     s: (usize, usize),
-    pos_id: u16,
+    ids: WordIds,
     prev: usize,
 }
 
@@ -201,7 +199,7 @@ impl Dictionary {
                     nodes.push(Node {
                         r: (i, i2),
                         s: (j, j2),
-                        pos_id,
+                        ids: WordIds { lid, rid, pos_id },
                         prev,
                     });
                     let slot = best[i2]
@@ -231,12 +229,11 @@ impl Dictionary {
         path.reverse();
 
         let mut segments: Vec<ConvertedSegment> = Vec::new();
-        let mut prev_pos: Option<Pos> = None;
+        let mut prev: Option<WordIds> = None;
         for node in path {
-            let pos = self.pos_of(node.pos_id);
             let rd: String = r[node.r.0..node.r.1].iter().collect();
             let sf: String = s[node.s.0..node.s.1].iter().collect();
-            if starts_bunsetsu(prev_pos, pos) || segments.is_empty() {
+            if self.starts_bunsetsu(prev, node.ids) || segments.is_empty() {
                 segments.push(ConvertedSegment {
                     reading: rd,
                     surface: sf,
@@ -245,7 +242,7 @@ impl Dictionary {
                 last.reading.push_str(&rd);
                 last.surface.push_str(&sf);
             }
-            prev_pos = Some(pos);
+            prev = Some(node.ids);
         }
         Some(segments)
     }

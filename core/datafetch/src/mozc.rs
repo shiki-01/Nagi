@@ -62,6 +62,10 @@ const FILES: &[(&str, &str)] = &[
         "07a05a268c3783b7e02b36e4aa591555a2dd19a1f3c93891576740761c154f2d",
     ),
     (
+        "src/data/rules/segmenter.def",
+        "faf14ec987a12e36c796b35b4f84e210c6a780f5ae52bddc7f80accc58861b21",
+    ),
+    (
         "src/data/dictionary_oss/evaluation.tsv",
         "445ed21e6c83d55774f15a83a5f6ea72c945ef0f30ec7ed5fe4bc6bc7bee9836",
     ),
@@ -201,6 +205,7 @@ mod tests {
             assert!(url.starts_with("https://"));
         }
         assert!(mozc_file_names().any(|n| n == "id.def"));
+        assert!(mozc_file_names().any(|n| n == "segmenter.def"));
     }
 
     #[test]

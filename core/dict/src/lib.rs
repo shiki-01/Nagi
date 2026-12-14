@@ -22,6 +22,7 @@ mod nbest;
 pub mod overlay;
 pub mod pos;
 mod reverse;
+pub mod segmenter;
 pub mod user;
 
 pub use builder::{
@@ -38,4 +39,5 @@ pub use import::{
 pub use kanalm::KanaLm;
 pub use nbest::SentenceCandidate;
 pub use overlay::{Overlay, OverlayEntry};
+pub use segmenter::SegmenterTable;
 pub use user::{SNIPPET_POS, UserDictIssue, UserDictionary, UserEntry, decode_text, to_hiragana};

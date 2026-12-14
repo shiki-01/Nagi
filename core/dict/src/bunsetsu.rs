@@ -1,7 +1,8 @@
-//! 文節区切りの規則（暫定ヒューリスティック）。
+//! 文節区切りの規則（品詞ヒューリスティック。`segmenter.def` が無いときのフォールバック）。
 //!
-//! Viterbi の最良経路を、品詞（`id.def`）だけを見て文節に区切る。Mozc の `segmenter.def` は
-//! 取得許可の範囲外なので使わない。基本は「自立語で文節が始まり、付属語（助詞・助動詞・接尾・
+//! Viterbi の最良経路を、品詞（`id.def`）だけを見て文節に区切る。Mozc の `segmenter.def` を
+//! 取り込んだ辞書（`segmenter.rs`、nagi-dict.bin version 3）ではそちらを使い、これは `segmenter.def`
+//! の無い辞書（version 2 の辞書・Sudachi 辞書・メモリ上の最小辞書）だけで使う。基本は「自立語で文節が始まり、付属語（助詞・助動詞・接尾・
 //! 非自立）は直前の文節に付く」。複合名詞（名詞+名詞）は 1 文節にまとめる。
 
 use crate::pos::{Pos, PosClass, PosSub};

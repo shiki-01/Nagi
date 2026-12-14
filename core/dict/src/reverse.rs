@@ -4,10 +4,8 @@
 //! 表記の文字列を辞書語の並びに分割して、各語の読みを連結する。連接コスト表・品詞に
 //! よる文節区切りは `convert.rs` と共通（同じ辞書データを使う）。
 
-use crate::bunsetsu::starts_bunsetsu;
 use crate::convert::ConvertedSegment;
-use crate::dictionary::Dictionary;
-use crate::pos::Pos;
+use crate::dictionary::{Dictionary, WordIds};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -36,7 +34,7 @@ pub(crate) struct ReverseIndex {
 
 struct RNode {
     end: usize,
-    pos_id: u16,
+    ids: WordIds,
     prev: usize,
     reading: String,
 }
@@ -141,7 +139,11 @@ impl Dictionary {
                     let total = pc + word_cost;
                     nodes.push(RNode {
                         end,
-                        pos_id: self.pos_id_of(idx),
+                        ids: WordIds {
+                            lid,
+                            rid,
+                            pos_id: self.pos_id_of(idx),
+                        },
                         prev,
                         reading: reading.to_string(),
                     });
@@ -160,7 +162,11 @@ impl Dictionary {
             let total = pc + cost;
             nodes.push(RNode {
                 end: p + 1,
-                pos_id: id,
+                ids: WordIds {
+                    lid: id,
+                    rid: id,
+                    pos_id: id,
+                },
                 prev,
                 reading: ch,
             });
@@ -185,14 +191,13 @@ impl Dictionary {
         order.reverse();
 
         let mut segments: Vec<ConvertedSegment> = Vec::new();
-        let mut prev_pos: Option<Pos> = None;
+        let mut prev: Option<WordIds> = None;
         let mut pos_cursor = 0usize;
         for &idx in &order {
             let node = &nodes[idx];
             let surface_text: String = chars[pos_cursor..node.end].iter().collect();
             pos_cursor = node.end;
-            let pos = self.pos_of(node.pos_id);
-            if starts_bunsetsu(prev_pos, pos) || segments.is_empty() {
+            if self.starts_bunsetsu(prev, node.ids) || segments.is_empty() {
                 segments.push(ConvertedSegment {
                     reading: node.reading.clone(),
                     surface: surface_text,
@@ -201,7 +206,7 @@ impl Dictionary {
                 last_seg.reading.push_str(&node.reading);
                 last_seg.surface.push_str(&surface_text);
             }
-            prev_pos = Some(pos);
+            prev = Some(node.ids);
         }
         segments
     }
