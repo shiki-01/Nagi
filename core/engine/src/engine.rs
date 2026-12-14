@@ -880,11 +880,11 @@ impl Engine {
         });
     }
 
-    /// セッションの学習の判断材料 `(アプリの識別子, secure input か)`。未知のセッションは `(None, false)`
+    /// セッションの学習の判断材料 `(アプリの識別子, secure input または手動シークレットか)`。未知のセッションは `(None, false)`
     pub fn session_privacy(&self, session_id: &str) -> (Option<String>, bool) {
-        self.sessions
-            .get(session_id)
-            .map_or((None, false), |s| (s.app_id.clone(), s.secure_input))
+        self.sessions.get(session_id).map_or((None, false), |s| {
+            (s.app_id.clone(), s.effective_secure_input())
+        })
     }
 
     /// キー 1 つを処理する

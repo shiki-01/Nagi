@@ -145,20 +145,25 @@ impl EnglishWordStore {
         self.dirty.load(Ordering::Relaxed)
     }
 
-    /// 変更があるときだけ書く。空ならファイルを消す。一時ファイル → rename で原子的に書く
+    /// 変更があるときだけ書く。空ならファイルを消す。`<path>.lock`（消さない）で排他し、一時ファイル → rename で原子的に書く
     pub fn flush(&self, path: &Path) -> std::io::Result<()> {
         if !self.dirty.swap(false, Ordering::Relaxed) {
             return Ok(());
         }
         let words = self.lock().clone();
-        let result = if words.is_empty() {
-            match std::fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
+        let result = (|| {
+            let _lock = nagi_learn::FlushLock::acquire(path, None)
+                .map_err(std::io::Error::other)?
+                .ok_or_else(|| std::io::Error::other("lock timeout"))?;
+            if words.is_empty() {
+                match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                }
+            } else {
+                save(path, &words)
             }
-        } else {
-            save(path, &words)
-        };
+        })();
         if result.is_err() {
             self.dirty.store(true, Ordering::Relaxed);
         }
