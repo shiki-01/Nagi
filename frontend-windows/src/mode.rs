@@ -28,7 +28,7 @@ pub struct CompartmentValues {
     pub conversion: u32,
 }
 
-/// コアのモード 1 つ分の対応（表示・コンパートメント。decisions.md H-140）
+/// コアのモード 1 つ分の対応（表示・コンパートメント。decisions.md H-148）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModeRow {
     /// コアのモード

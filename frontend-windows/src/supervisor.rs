@@ -631,7 +631,7 @@ impl Inner {
             client_version: self.config.client_version.clone(),
             os: self.config.os.clone(),
             // 拡張入力モード（カタカナ・半角カナ・全角英数・半角英数）の表示とコンパートメントの同期に
-            // 対応している（`mode.rs` の対応表。decisions.md H-140）
+            // 対応している（`mode.rs` の対応表。decisions.md H-148）
             capabilities: Some(nagi_protocol::ClientCapabilities {
                 extended_input_modes: Some(true),
                 ..Default::default()
