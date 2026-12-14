@@ -2629,7 +2629,26 @@ H-65 の続き。仕様は `docs/keyboard-style-spec.md`（§7、§9 ②〜④�
 - **迷った判断**: 設定の区分は `Desktop`（macOS 専用の区分が無く、追加にはプロトコルの変更が要るため）。Windows の設定画面にも項目が出るが、Windows では何もしない（説明文に「macOS で働きます」と明記）。Windows の描画は未実装。長い読みの切り詰めはしない。
 - **未確認**: Swift はローカルでコンパイルできない（CI `macos-frontend.yml` で確認）。実機での見た目・位置、打鍵ごとの `attributes(forCharacterIndex:)` 呼び出しの応答時間。
 
-### H-146. Phase 0: モデル・辞書比較の追加実測（left_context・SudachiDict・量子化入手性・ばらつき・同期打ち切り率、2026-12-04、要レビュー）
+### H-146. 英語入力の予測候補・スペル訂正の方針（2026-11-26、ユーザー決定。同日実装、要実機確認）
+
+- **決定**: (1) **iOS / Android**: 英字レイアウトで予測候補とスペル訂正の候補を候補バーに出す。Space などでの自動修正は設定でオン・オフでき、直後の ⌫ で元の綴りに戻せること。ロジック（語彙・訂正・ランキング・学習）はコアに置く。(2) **macOS / Windows / Linux**: 英数モードはこれまでどおり素通しにする（訂正は OS・アプリに任せる）。追加する場合も、日本語と英語が混在した入力の Literal セグメントに Space で訂正候補を出す程度に留め、既定オフ・自動置換なしとする（H-47 の `literal_candidates` の延長）。
+- **根拠（2026-11-26 の調査）**: モバイルの標準キーボード（iOS 標準・Gboard）は英語の予測と自動修正が標準装備で、iOS ではサードパーティのキーボードに OS の自動修正が付かないため、Nagi の英字レイアウト（H-14。ホストに直接入れる）は現状ゼロになっている。デスクトップの日本語 IME で英語支援を持つのは ATOK（英語入力モード・推測入力・スペルチェック、2009〜2010 年版から）くらいで、MS-IME / Mozc / Google 日本語入力は英数を素通しにする。macOS は OS の「スペルを自動的に修正」とアプリの設定、Windows 11 は物理キーボード向けの「テキスト候補の表示」を持つ。
+- **迷った判断**: (1) デスクトップで英字を preedit に取り込んで訂正すると、OS の訂正と二重になるか、OS の訂正が効かなくなるため、素通しを既定にした。(2) 自動置換は「入力を失わない」（設計書 §4.14）と相性が悪いため、デスクトップでは候補表示のみとした。
+- **流用できる資産**: 英単語の判定の語彙（自作・SCOWL）、曖昧入力の補正（H-88・H-89）、キー配置の距離（`set_layout_geometry`）、ユーザー辞書・学習（技術用語の取りこぼしを補う。H-50 付近と同じ扱い）。
+- **制約**: secure input・パスワード欄・学習停止リストでは学習と候補の記録をしない（既存の規則と同じ）。
+- **実装（2026-11-26、ユーザーの「困ったところは推奨で」）**: 未決定だった点は次のとおり決めた。
+  - **プロトコル**: 新規メソッド `english_suggest{session_id?, word, limit?}` → `{suggestions:[{text, kind: typed|completion|correction}], autocorrect?}` と `english_commit{session_id?, word, source: typed|suggestion|reverted}`。セッションの preedit とは独立した状態なしの要求（モバイルの英字レイアウトは preedit を持たないため）。デスクトップは既存の `literal_candidates` に訂正を足す（出所は `fuzzy`。先頭は元の表記のまま）。
+  - **語彙**: 既存の SCOWL（`words.fst`。英語の自動判定と共用。任意データのまま）。補完の並びは SCOWL の段階が粗いため、自作の「よく使う語の表」（`config/english_common.txt`、約 300 語）を先にする。語彙の値の上位ビットに「大文字の表記しか無い語」の印（`CASE_CAPITALIZED`・`CASE_UPPER`）を足した（`Monday`・`NASA`。印の無い既存の `words.fst` もそのまま読める。印を使うには語彙の作り直しが要る）。`I`・短縮形（`dont` → `don't`）・曜日・月・言語名は自作の修正表（`config/english_fixes.tsv`）。それ自体が正しい語（`its`・`were`・`well`・`id`・`ill`・`lets` など）は修正表に載せない。
+  - **訂正と自動修正の判定**（`nagi_english::assist`）: 語彙・修正表の直し先・2 回以上入力した学習語は正しい語として扱い、訂正の対象にしない。訂正は重みつき編集距離（既存の `spell`。QWERTY の隣のキーを安くする）で 3 文字以上。自動修正は、(1) 修正表に当たる、または (2) 1 回の編集以内、直し先が段階 50 以下、2 番目の候補と得点が 0.25 以上離れている、打った語が全部大文字・大小の混在でない、3 文字の語は小さな誤り（0.7 以下）だけ、のすべてを満たすとき。打った語で始まる語があれば入力途中とみなし、直し先がその語より 20 段階以上一般的で誤りが 0.7 以下のときだけ直す（`teh` → `the` は直し、`comp` は直さない）。大文字小文字は打った語の形（先頭だけ大文字・全部大文字）を写す。
+  - **学習**（`<user-dir>/english_words.tsv`、最大 5000 語）: 確定した語を数える。候補から選んだ語と、自動修正を取り消して戻した語は、すぐ正しい語とみなす回数（2）まで上げる。`learning.enabled`・`[input.english] learn`（既定 true）・停止リストのアプリ・secure input で止め、「学習データの全削除」で消す。設定バックアップの対象には含めない（app_modes.tsv と同じ扱い）。
+  - **iOS の既定値**: 予測候補（`input.english_suggest`）・自動修正（`input.english_autocorrect`）とも既定 **ON**（iOS 標準キーボードに揃える）。自動修正の契機はスペースと句読点（`. , ! ? ; :`）で、改行では直さない（検索欄で送信になるため）。直後の ⌫ で修正を取り消して打った綴りに戻し、その綴りを学習する。URL・メール・数字系の欄と、`autocorrectionType == .no` の欄では直さない（候補は出す）。パスワード欄では候補も学習も止める。直す対象があるときは、打ったままの語を引用符で囲み、直し先を選択色で示す。
+  - **デスクトップ**: `[input.english] literal_correction`（既定 **false**。設定画面はデスクトップのみ）。
+  - **精度・速度の確認**（実語彙 125,427 語、`cargo run --release -p nagi-english --example assist_probe`）: `recieve` `becuase` `definately` `seperate` `occured` `untill` `thier` `freind` `goverment` `tommorow` `teh` `hte` `adn` `wiht` `taht` `jsut` `knwo` `fomr` `wrok` `tset` `writting` `begining` `helo` `hellp` は正しい語へ自動修正、`comp` `nagi` `asdf` `lol` `omg` `kubernetes` は直さない（`wierd` は weird / wired が拮抗して直さない）。1 回の応答は 0.03〜1.6 ms（1 文字の接頭辞が最も重い）。評価用のコーパスと自動のテストは小さな自作語彙（`english/tests/fixtures`）で固定した。
+- **Android**（`frontend-android/`。`EnglishAssist.kt` の純粋関数 + `NagiImeService`）: iOS と同じ仕様。設定 `english_suggest` / `english_autocorrect`（既定 ON、シンプル表示）。違い: (1) `english_suggest` は非同期で、古い結果は通し番号で捨てる。応答より先に区切りを押したときは直さない（安全側）。(2) 書き換え（自動修正・取り消し・候補の選択）の直前に `getTextBeforeCursor` で読み直す（Android は同期で正確に読めるため）。(3) 自動修正しない欄は TEXT 以外の種類・`TYPE_TEXT_FLAG_NO_SUGGESTIONS`・URI・メール・パスワード系。物理キーボードの英数入力（OS 任せ）には出さない。既存の問題として、JSON の英字レイアウトでは `keep_preedit_on_english` が効いていない可能性（文字が `onDirectText` 経由）、英字の候補要求の応答時間が `LatencyLog` に混ざる、を見つけた（未修正）。
+- **CI・配布（2026-11-26、作業ブランチ `claude/dazzling-planck-igdleq`）**: `CI`（3 OS）・`ios-test`・`macOS frontend`・`android-check` は成功。`ios-testflight`（LLM あり）は成功し TestFlight へアップロード済み（キーボード本体の Swift のコンパイルはこれで確認）。`android-apk` を実行。デスクトップ（macOS / Windows）は既定 OFF の機能のみのため、版上げ・公開はしていない（次の版に含める）。
+- **未確認・未対応**: Swift はローカルでコンパイルできない（CI で確認）。実機での見た目・打鍵の遅れ。次語予測（スペースの後の候補）は未対応。ホストの文脈は遅れることがあるため、キーボードが自分で入れた文字から末尾のテキストを追い、外部の変更・入力欄の切替のたびに取り直す。
+
+### H-147. Phase 0: モデル・辞書比較の追加実測（left_context・SudachiDict・量子化入手性・ばらつき・同期打ち切り率、2026-12-04、完了）
 
 H-17 の限界・未実施点（left_context なし、1条件1回の測定、量子化/サイズ比較なし、SudachiDict比較なし、`segment_candidates` の同期打ち切り率未計測）のうち、iPhone/M1 実機計測を除く5点を実施した（測定環境は H-17 と同じ Linux x86_64 WSL、release ビルド、`--features llama`）。
 
@@ -2648,4 +2667,4 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
   - 低負荷時（単独実行、新規キャッシュ）: small 4.6%（26/567試行）・TOTAL 76.2%（H-17 の75.0%とほぼ一致）。xsmall 1.4%（8/563試行）・TOTAL 68.3%（H-17 の68.1〜68.5%とほぼ一致）。
   - **重要な追加発見**: 他プロセス（並行ビルド・`cargo test`）と同時実行すると打ち切り率が**100%**に達する（115/115試行）。それでも TOTAL% は89.0%（辞書のみ66.2%より高い）だったことから、打ち切られた推論もバックグラウンドで完了後キャッシュに入り、同じ文内の別文節や繰り返し評価で後から活かされていることが分かる。**この環境でのベンチ結果はマシン負荷の影響を強く受けるため、他の重い処理と同時に実行しないこと**。
 - **変更ファイル**: `core/dict/src/builder.rs`（SudachiDict統合の改善）、`core/engine/src/backend.rs`（`sync_timeout_stats` 既定実装追加）、`core/server/src/pipeline.rs`（打ち切りカウンタ）、`core/server/src/bin/nagi_eval.rs`（`--repeat`、打ち切り率出力）。`cargo test -p nagi-dict -p nagi-server -p nagi-engine --features llama` 全通過。
-- **未解決**: iPhone/M1 実機での計測（Linux WSL では実施不可）。left_context の効果計測（自作データセットが必要）。SudachiDict の公平な比較（辞書コストの符号付き化という大改修が必要）。
+- **未解決**: iPhone/M1 実機での計測（Linux WSL では実施不可）。left_context の効果計測（自作データセットが必要）。SudachiDict の公平な比較（辞書コストの符号付き化という大改修が必要）。（2026-12-14: ユーザー決定により Phase 0 は Mozc OSS 辞書 + zenz-v3.1-small で完了とし、これらは将来検討扱い）
