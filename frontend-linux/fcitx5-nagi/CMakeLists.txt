@@ -32,4 +32,9 @@ if(NAGI_BUILD_TESTS)
   add_executable(nagi_json_test test/json_test.cpp)
   target_compile_options(nagi_json_test PRIVATE -Wall -Wextra)
   add_test(NAME json COMMAND nagi_json_test)
+
+  # 応答と同じ読み取りで届いた通知が request() の後も取り出せること（Fcitx5 不要）
+  add_executable(nagi_bridge_test test/bridge_test.cpp src/bridge.cpp)
+  target_compile_options(nagi_bridge_test PRIVATE -Wall -Wextra)
+  add_test(NAME bridge COMMAND nagi_bridge_test)
 endif()

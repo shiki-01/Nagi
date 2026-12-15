@@ -179,6 +179,10 @@ bool Bridge::drainLines(const EventHandler &handler, unsigned long long waitId,
     return false;
 }
 
+void Bridge::flush(const EventHandler &handler) {
+    drainLines(handler, 0, nullptr);
+}
+
 bool Bridge::pump(const EventHandler &handler) {
     if (fd_ < 0) {
         return false;

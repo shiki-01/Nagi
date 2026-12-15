@@ -61,6 +61,7 @@ private:
     Bridge bridge_;
     std::unique_ptr<fcitx::EventSourceIO> io_;
     std::unique_ptr<fcitx::EventSourceTime> messageTimer_;
+    std::unique_ptr<fcitx::EventSourceTime> flushTimer_;
     // セッション（IC）ごとに最後にフォーカスを送ったブリッジの世代
     std::unordered_map<std::string, unsigned> focusGeneration_;
     std::unordered_map<std::string, bool> secureSent_;

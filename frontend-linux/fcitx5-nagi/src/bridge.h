@@ -34,6 +34,11 @@ public:
     // 読み取り可能なイベントを処理する。EOF（ブリッジの終了）なら false
     bool pump(const EventHandler &handler);
 
+    // 応答と同じ読み取りで届き、まだ処理していないイベントがあるか。fd は読み切っているので
+    // EventLoop は再発火しない。request() を呼んだ側が応答を反映した後に flush() で処理する
+    bool hasBuffered() const { return buffer_.find('\n') != std::string::npos; }
+    void flush(const EventHandler &handler);
+
     void stop();
 
 private:

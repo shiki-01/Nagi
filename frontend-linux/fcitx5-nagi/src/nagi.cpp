@@ -148,6 +148,16 @@ std::optional<json::Value> NagiEngine::request(const std::string &body) {
     if (!r && !bridge_.running()) {
         io_.reset();
     }
+    if (bridge_.hasBuffered()) {
+        // 応答の後ろに続いて届いた通知は fd が読み切られていて EventLoop が再発火しないので、
+        // 呼び出し元が応答を反映した直後（次のループ）に処理する
+        flushTimer_ = instance_->eventLoop().addTimeEvent(
+            CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC), 0,
+            [this](fcitx::EventSourceTime *, uint64_t) {
+                bridge_.flush([this](const json::Value &ev) { onEvent(ev); });
+                return false;
+            });
+    }
     return r;
 }
 
