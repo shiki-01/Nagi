@@ -1299,8 +1299,14 @@ impl Runtime {
         self.english_words.len()
     }
 
-    /// 英字入力の候補（補完・訂正・自動修正の対象）
-    pub fn english_suggest(&self, word: &str, limit: usize) -> nagi_english::Assist {
+    /// 英字入力の候補（補完・訂正・自動修正の対象）。`flick_map` はレイアウトのフリック割り当て
+    /// （`Engine::session_flick_map`。`None` は QWERTY 上段の数字）
+    pub fn english_suggest(
+        &self,
+        word: &str,
+        limit: usize,
+        flick_map: Option<&std::collections::HashMap<char, char>>,
+    ) -> nagi_english::Assist {
         let lexicon = self.english_lexicon.read().ok().and_then(|g| g.clone());
         let costs = nagi_english::SpellCosts {
             substitute: &crate::pipeline::qwerty_substitute,
@@ -1311,6 +1317,7 @@ impl Runtime {
             fixes: nagi_english::Fixes::builtin(),
             learned: self.english_words.as_ref(),
             costs: &costs,
+            flick_map,
         }
         .assist(word, limit)
     }

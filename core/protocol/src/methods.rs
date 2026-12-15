@@ -691,6 +691,43 @@ impl SetLayoutGeometryParams {
     pub fn is_usable_for_fuzzy(&self) -> bool {
         self.letter_keys().count() >= 10
     }
+
+    /// レイアウトのフリック割り当て（`id = "flick:<dir>:<letter>"`、`label` = フリックで出る 1 文字の
+    /// 非英字）から、`フリックで出る文字 → 本来打つつもりだった英字（小文字）` の対応を作る。
+    /// 同じ文字が複数の英字に割り当てられていれば曖昧なので除く。`flick:*` が無ければ空
+    pub fn flick_letter_map(&self) -> std::collections::HashMap<char, char> {
+        use std::collections::hash_map::Entry;
+        let mut map = std::collections::HashMap::new();
+        let mut ambiguous = std::collections::HashSet::new();
+        for k in &self.keys {
+            let Some(rest) = k.id.strip_prefix("flick:") else {
+                continue;
+            };
+            let mut letter = rest.rsplit(':').next().unwrap_or("").chars();
+            let (Some(l), None) = (letter.next(), letter.next()) else {
+                continue;
+            };
+            let mut label = k.label.chars();
+            let (Some(out), None) = (label.next(), label.next()) else {
+                continue;
+            };
+            if !l.is_ascii_alphabetic() || out.is_ascii_alphabetic() {
+                continue;
+            }
+            match map.entry(out) {
+                Entry::Vacant(e) => {
+                    e.insert(l.to_ascii_lowercase());
+                }
+                Entry::Occupied(e) => {
+                    if *e.get() != l.to_ascii_lowercase() {
+                        ambiguous.insert(out);
+                    }
+                }
+            }
+        }
+        map.retain(|c, _| !ambiguous.contains(c));
+        map
+    }
 }
 
 /// グライド入力の軌跡の点 1 つ。座標は `set_layout_geometry` の `keys` と同じ座標系
@@ -1324,4 +1361,76 @@ pub struct EnglishCommitParams {
     /// 入り方（省略時は打ったまま）
     #[serde(default)]
     pub source: EnglishCommitSource,
+}
+
+#[cfg(test)]
+mod flick_map_tests {
+    use super::*;
+
+    fn key(id: &str, label: &str) -> LayoutKey {
+        LayoutKey {
+            id: id.into(),
+            label: label.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        }
+    }
+
+    fn params(extra: &[(&str, &str)]) -> SetLayoutGeometryParams {
+        let mut keys: Vec<LayoutKey> = "qwertyuiop"
+            .chars()
+            .map(|c| key(&c.to_string(), &c.to_string()))
+            .collect();
+        keys.extend(extra.iter().map(|(i, l)| key(i, l)));
+        SetLayoutGeometryParams {
+            session_id: None,
+            layout_id: "t".into(),
+            mode: "qwerty".into(),
+            keys,
+            width: 10.0,
+            height: 1.0,
+        }
+    }
+
+    #[test]
+    fn flick_entries_do_not_disturb_letter_keys() {
+        let p = params(&[("flick:up:t", "5"), ("flick:up:q", "!")]);
+        assert_eq!(p.letter_keys().count(), 10);
+        assert!(p.is_usable_for_fuzzy());
+        let m = p.flick_letter_map();
+        assert_eq!(m.get(&'5'), Some(&'t'));
+        assert_eq!(m.get(&'!'), Some(&'q'));
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn no_flick_entries_is_empty() {
+        assert!(params(&[]).flick_letter_map().is_empty());
+    }
+
+    #[test]
+    fn duplicate_output_on_different_letters_is_dropped() {
+        let p = params(&[
+            ("flick:up:t", "5"),
+            ("flick:up:y", "5"),
+            ("flick:down:a", "@"),
+            ("flick:up:a", "@"),
+        ]);
+        let m = p.flick_letter_map();
+        assert_eq!(m.get(&'5'), None);
+        assert_eq!(m.get(&'@'), Some(&'a'));
+    }
+
+    #[test]
+    fn malformed_entries_are_ignored() {
+        let p = params(&[
+            ("flick:up:t", "ab"),
+            ("flick:up:y", "x"),
+            ("flick:up:1", "3"),
+            ("flick:up:", "4"),
+        ]);
+        assert!(p.flick_letter_map().is_empty());
+    }
 }

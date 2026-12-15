@@ -1202,7 +1202,13 @@ impl Server {
                 self.require_initialized()?;
                 let p: EnglishSuggestParams = params(req)?;
                 let limit = p.limit.map_or(6, |n| n.clamp(1, 20) as usize);
-                let assist = self.runtime.english_suggest(&p.word, limit);
+                let flick_map = match &p.session_id {
+                    Some(id) => self.engine_lock().session_flick_map(id),
+                    None => None,
+                };
+                let assist = self
+                    .runtime
+                    .english_suggest(&p.word, limit, flick_map.as_ref());
                 to_value(english_suggest_result(assist))
             }
             method::ENGLISH_COMMIT => {

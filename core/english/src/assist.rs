@@ -265,6 +265,9 @@ pub struct Assistant<'a> {
     pub learned: &'a dyn LearnedWords,
     /// 編集の重み（キーの近さ）
     pub costs: &'a SpellCosts<'a>,
+    /// レイアウトのフリック割り当て（フリックで出る文字 → 本来の英字）。`Some` ならそれだけを誤爆として
+    /// 戻し、`None`（旧クライアント・割り当て不明）は QWERTY 上段の数字（`top_row_letter_for_digit`）
+    pub flick_map: Option<&'a std::collections::HashMap<char, char>>,
 }
 
 impl Assistant<'_> {
@@ -293,29 +296,47 @@ impl Assistant<'_> {
         }
     }
 
-    /// QWERTY 上段の上フリックの数字誤爆（`5he` → `the`、`h3llo` → `hello`）の直し先。
+    /// 誤爆したフリックの文字を、本来の英字に戻す（`flick_map` があればそれだけ、無ければ上段の数字）
+    fn flick_letter(&self, c: char) -> Option<char> {
+        match self.flick_map {
+            Some(map) => map.get(&c).copied(),
+            None => top_row_letter_for_digit(c),
+        }
+    }
+
+    /// 上フリックの誤爆（`5he` → `the`、`h3llo` → `hello`、レイアウトによっては `h#llo`）の直し先。
     ///
-    /// 英字と数字だけの語で、数字を [`top_row_letter_for_digit`] で上段の英字に戻した綴りが語彙・学習に
-    /// ある語のときだけ返す（自動修正の対象にもなる。直し先は 1 通りに決まるので得点差は見ない）。
+    /// 英字とフリック文字だけの語で、フリック文字を本来の英字に戻した綴りが語彙・学習にある語のときだけ
+    /// 返す（自動修正の対象にもなる。直し先は 1 通りに決まるので得点差は見ない）。
     /// 識別子や数値を直さないための条件（どれか欠けたら `None`）:
-    /// - 数字は 1〜[`FLICK_DIGIT_MAX_PER_WORD`] 個で、英字は 2 文字以上（`v2`・`a1`・`x86`・`3d` は対象外）
-    /// - 末尾にだけ数字が付く語ではない（`mp3`・`sha256`・`http2`・`utf8` は型番・規格名）
+    /// - フリック文字は 1〜[`FLICK_DIGIT_MAX_PER_WORD`] 個で、英字は 2 文字以上（`v2`・`a1`・`x86`・`3d` は対象外）
+    /// - 末尾にだけフリック文字が付く語ではない（`mp3`・`sha256`・`http2`・`utf8`・`hello!` は型番・句読点）
     fn flick_digit_recovery(&self, word: &str) -> Option<String> {
-        let bytes = word.as_bytes();
-        let digits = bytes.iter().filter(|b| b.is_ascii_digit()).count();
-        let letters = bytes.iter().filter(|b| b.is_ascii_alphabetic()).count();
-        if digits == 0
-            || digits > FLICK_DIGIT_MAX_PER_WORD
+        let chars: Vec<char> = word.chars().collect();
+        let flicks = chars
+            .iter()
+            .filter(|&&c| !c.is_ascii_alphabetic() && self.flick_letter(c).is_some())
+            .count();
+        let letters = chars.iter().filter(|c| c.is_ascii_alphabetic()).count();
+        if flicks == 0
+            || flicks > FLICK_DIGIT_MAX_PER_WORD
             || letters < 2
-            || digits + letters != bytes.len()
-            || bytes.len() > MAX_WORD_LEN
-            || bytes.iter().rev().take(digits).all(u8::is_ascii_digit)
+            || flicks + letters != chars.len()
+            || chars.len() > MAX_WORD_LEN
+            || chars
+                .iter()
+                .rev()
+                .take(flicks)
+                .all(|c| !c.is_ascii_alphabetic())
         {
             return None;
         }
-        let lower: String = word
-            .chars()
-            .map(|c| top_row_letter_for_digit(c).unwrap_or_else(|| c.to_ascii_lowercase()))
+        let lower: String = chars
+            .iter()
+            .map(|&c| {
+                self.flick_letter(c)
+                    .unwrap_or_else(|| c.to_ascii_lowercase())
+            })
             .collect();
         let letters_only: String = word.chars().filter(char::is_ascii_alphabetic).collect();
         let case = CasePattern::of(&letters_only);
@@ -476,6 +497,7 @@ mod tests {
             fixes: Fixes::builtin(),
             learned: &NoLearned,
             costs: &costs,
+            flick_map: None,
         };
         for (typed, fixed) in [
             ("5he", "the"),
@@ -500,6 +522,31 @@ mod tests {
         }
         // 語彙に無い綴りになる語は直さない
         assert_eq!(a.assist("q3zz", 6).autocorrect, None);
+    }
+
+    #[test]
+    fn flick_misfire_uses_layout_map() {
+        let lex = lexicon(&[("the", 5), ("hello", 5)]);
+        let costs = SpellCosts::default();
+        // `e` の上フリックが `#`、`t` の上フリックが `5`。割り当てに無い数字（`3`）は誤爆扱いしない
+        let map: std::collections::HashMap<char, char> = [('#', 'e'), ('5', 't')].into();
+        let a = Assistant {
+            lexicon: Some(&lex),
+            fixes: Fixes::builtin(),
+            learned: &NoLearned,
+            costs: &costs,
+            flick_map: Some(&map),
+        };
+        for (typed, fixed) in [("h#llo", "hello"), ("5he", "the"), ("th#", "")] {
+            let r = a.assist(typed, 6);
+            if typed == "th#" {
+                // 末尾だけの誤爆文字は句読点・型番の可能性があるので直さない
+                assert_eq!(r.autocorrect, None, "{typed}");
+            } else {
+                assert_eq!(r.autocorrect.as_deref(), Some(fixed), "{typed}");
+            }
+        }
+        assert_eq!(a.assist("h3llo", 6).autocorrect, None);
     }
 
     fn lexicon(words: &[(&str, u8)]) -> Lexicon {
@@ -570,6 +617,7 @@ mod tests {
             fixes: Fixes::builtin(),
             learned,
             costs: &costs,
+            flick_map: None,
         }
         .assist(word, 6)
     }

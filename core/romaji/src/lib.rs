@@ -762,6 +762,16 @@ impl Composer {
     /// - 打ち直した結果が、1 文字以上のひらがな（と `ー`）だけで、未確定のローマ字や英字・数字が残らない
     ///   （`5nin` → `tnin` のように読めなければ `None`）
     pub fn flick_digit_recovered_reading(&self) -> Option<String> {
+        self.flick_recovered_reading(top_row_letter_for_digit)
+    }
+
+    /// [`Self::flick_digit_recovered_reading`] の一般化。`map` は「フリックで出た文字 → 本来の英字」
+    /// （レイアウトの実際の割り当て。数字に限らず `@`・`!` などの記号も可）。`map` が `None` を返す
+    /// Literal（割り当てに無い数字・記号）が混ざっていれば、意図した入力とみなして `None`
+    pub fn flick_recovered_reading<F>(&self, map: F) -> Option<String>
+    where
+        F: Fn(char) -> Option<char>,
+    {
         if self.has_pending() || self.literal_mode || self.chars.is_empty() {
             return None;
         }
@@ -770,10 +780,10 @@ impl Composer {
         let (mut digits, mut others) = (0usize, 0usize);
         for (i, &(ch, kind, leftover)) in self.chars.iter().enumerate() {
             match kind {
-                PieceKind::Literal if ch.is_ascii_digit() => {
+                PieceKind::Literal if map(ch).is_some() => {
                     digits += 1;
                     raw.push(ch);
-                    fixed.push(top_row_letter_for_digit(ch)?);
+                    fixed.push(map(ch)?);
                 }
                 PieceKind::Literal if !leftover => return None,
                 _ => {
@@ -964,6 +974,36 @@ mod tests {
         assert_eq!(recovered("t3s7t9").as_deref(), Some("てすと"));
         assert_eq!(recovered("konn8chiwa").as_deref(), Some("こんいちわ"));
         assert_eq!(recovered("k8").as_deref(), Some("き"));
+    }
+
+    #[test]
+    fn flick_recovery_uses_layout_map() {
+        let (mut c, _) = setup_composer();
+        for ch in "5oukyou".chars() {
+            c.insert_char(ch);
+        }
+        // 5 が割り当てに無ければ復元しない。`@` が `t` の上フリックなら記号も戻す
+        assert_eq!(c.flick_recovered_reading(|_| None), None);
+        let map = |ch| (ch == '5').then_some('t');
+        assert_eq!(
+            c.flick_recovered_reading(map).as_deref(),
+            Some("とうきょう")
+        );
+        let (mut c, _) = setup_composer();
+        for ch in "@oukyou".chars() {
+            c.insert_char(ch);
+        }
+        let map = |ch| (ch == '@').then_some('t');
+        assert_eq!(
+            c.flick_recovered_reading(map).as_deref(),
+            Some("とうきょう")
+        );
+        // 割り当てに無い数字が混ざれば安全側で復元しない
+        let (mut c, _) = setup_composer();
+        for ch in "@ou2kyou".chars() {
+            c.insert_char(ch);
+        }
+        assert_eq!(c.flick_recovered_reading(map), None);
     }
 
     #[test]

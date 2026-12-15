@@ -12,6 +12,7 @@ fn main() {
         fixes: Fixes::builtin(),
         learned: &NoLearned,
         costs: &costs,
+        flick_map: None,
     };
     for w in args {
         let t = Instant::now();

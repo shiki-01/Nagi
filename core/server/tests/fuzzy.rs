@@ -583,6 +583,43 @@ mod m2 {
     }
 
     #[test]
+    fn layout_flick_map_drives_flick_misfire_recovery() {
+        let flick_key = |id: &str, label: &str| LayoutKey {
+            id: id.into(),
+            label: label.into(),
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 60.0,
+        };
+        // `i` の上フリックが `#` のレイアウト: `#` を戻す。ハードコードの `8` は誤爆扱いしない
+        let mut g = geometry(&[]);
+        g.keys.push(flick_key("flick:up:i", "#"));
+        let (mut e, _) = engine();
+        e.set_layout_geometry(&g);
+        type_romaji(&mut e, "kanj#");
+        assert_eq!(
+            e.composing_candidate_reading("s").as_deref(),
+            Some("かんj#")
+        );
+        let flick = e.session_flick_map("s").expect("flick map");
+        assert_eq!(flick.get(&'#'), Some(&'i'));
+        let (mut e, _) = engine();
+        e.set_layout_geometry(&g);
+        type_romaji(&mut e, "kanj8");
+        assert_eq!(e.composing_candidate_reading("s"), None);
+        // `flick:*` が無いレイアウト（旧クライアント）は従来の上段の数字
+        let (mut e, _) = engine();
+        e.set_layout_geometry(&geometry(&[]));
+        assert_eq!(e.session_flick_map("s"), None);
+        type_romaji(&mut e, "kanj8");
+        assert_eq!(
+            e.composing_candidate_reading("s").as_deref(),
+            Some("かんj8")
+        );
+    }
+
+    #[test]
     fn layout_geometry_derives_adjacency_for_non_qwerty_layouts() {
         // 内蔵の QWERTY では q は n の隣ではないので、kaqji の補正（q→n）は出ない
         let (mut e, _) = engine();

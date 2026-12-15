@@ -1386,7 +1386,7 @@ impl ConversionBackend for Pipeline {
         // 英字だけの語の綴りの訂正候補（`input.english.literal_correction`。H-146）。先頭（元の表記）は
         // engine が置くので、訂正はその次から。自動では置き換えない
         if nagi_english::assist::is_word(text) && self.runtime.english_literal_correction() {
-            for item in self.runtime.english_suggest(text, 6).items {
+            for item in self.runtime.english_suggest(text, 6, None).items {
                 if item.kind == nagi_english::ItemKind::Correction && item.text != text {
                     out.push(BackendCandidate {
                         surface: item.text,

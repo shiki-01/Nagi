@@ -412,6 +412,30 @@ struct ComposingItem {
     reading: Option<String>,
 }
 
+/// レイアウトが `flick:*` で伝えたフリック割り当て（`SetLayoutGeometryParams::flick_letter_map`）。
+/// `flick:*` が 1 件でもあれば、そのレイアウトの実際の割り当てだけを返す（無い数字・記号は誤爆扱いしない）。
+/// 1 件も無い（旧クライアント・幾何情報なし）ときは `None`で、呼び出し側が QWERTY 上段の数字
+/// （`top_row_letter_for_digit`）へフォールバックする
+fn layout_flick_map(
+    geometry: Option<&SetLayoutGeometryParams>,
+) -> Option<std::collections::HashMap<char, char>> {
+    let g = geometry?;
+    g.keys
+        .iter()
+        .any(|k| k.id.starts_with("flick:"))
+        .then(|| g.flick_letter_map())
+}
+
+/// フリック誤爆を戻した読み（レイアウトの割り当て、無ければ上段の数字。入力全体のときの判断は呼び出し側）
+fn flick_recovered(sess: &Session) -> Option<String> {
+    match layout_flick_map(sess.geometry.as_deref()) {
+        Some(map) => sess
+            .composer
+            .flick_recovered_reading(|c| map.get(&c).copied()),
+        None => sess.composer.flick_digit_recovered_reading(),
+    }
+}
+
 /// 曖昧入力に渡す、入力中の読みの元になった実際の打鍵列とキー矩形（所有版。`hint` で借りる）
 #[derive(Default)]
 struct TypingSnapshot {
@@ -432,9 +456,7 @@ impl TypingSnapshot {
             strokes: whole.then(|| sess.composer.strokes()),
             flicks: whole.then(|| sess.composer.flicks()),
             geometry: sess.geometry.clone(),
-            flick_recovered: whole
-                .then(|| sess.composer.flick_digit_recovered_reading())
-                .flatten(),
+            flick_recovered: whole.then(|| flick_recovered(sess)).flatten(),
         }
     }
 
@@ -773,6 +795,19 @@ impl Engine {
                 self.geometry = Some(geometry);
             }
         }
+    }
+
+    /// セッションのレイアウトが伝えたフリック割り当て（フリック文字 → 本来の英字）。`flick:*` が無ければ
+    /// `None`（呼び出し側は QWERTY 上段の数字へフォールバックする）
+    pub fn session_flick_map(
+        &self,
+        session_id: &str,
+    ) -> Option<std::collections::HashMap<char, char>> {
+        let geometry = match self.sessions.get(session_id) {
+            Some(sess) => sess.geometry.as_deref(),
+            None => self.geometry.as_deref(),
+        };
+        layout_flick_map(geometry)
     }
 
     /// 確定・学習削除の通知先を設定する（学習など）
@@ -1526,7 +1561,7 @@ impl Engine {
                     sess.composer.leftover_reading().or_else(|| {
                         // 上段の上フリックの数字誤爆（`5おうきょう`）: 打った通りを読みにして、復元した読みの
                         // 変換を「もしかして」に混ぜる（`flick_digit_fuzzy_items`）
-                        let flick = sess.composer.flick_digit_recovered_reading();
+                        let flick = flick_recovered(sess);
                         flick.map(|_| sess.composer.text())
                     })
                 })
@@ -4263,7 +4298,7 @@ impl Engine {
             }
             // 上段の上フリックの数字誤爆（`5おうきょう`）: 復元した読みの変換が「もしかして」になる
             None => {
-                let recovered = sess.composer.flick_digit_recovered_reading()?;
+                let recovered = flick_recovered(sess)?;
                 (
                     sess.composer.text(),
                     self.flick_digit_fuzzy_items(&recovered, &left),
