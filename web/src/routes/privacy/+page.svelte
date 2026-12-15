@@ -14,19 +14,12 @@
     <p class="eyebrow">プライバシー</p>
     <h1>プライバシーポリシー</h1>
     <p class="lead">
-      対象: 日本語入力アプリ「Nagi」（iOS 版キーボードとホストアプリ、macOS 版 IME）とこのサイト（nagi.shiki-01.com）<br />
-      最終更新日: <span class="legal">【要確認: 施行日を記入】</span>
+      対象: 日本語入力アプリ「Nagi」（iOS / Android / macOS / Windows 版 IME・キーボード・ホストアプリ）とこのサイト（nagi.shiki-01.com）<br />
+      最終更新日: 2026年12月15日
     </p>
   </header>
 
   <div class="prose">
-    <p class="legal-note" role="note">
-      <strong>公開前に確認が必要な箇所は、<span class="legal">【要確認】</span>の印で示しています。</strong>
-      それ以外の記述は、現在の実装と設計に基づいています。
-    </p>
-    <!-- TODO(法務確認): 事業者名の表記（個人開発者として氏名または屋号を記載するか）、施行日、
-         個人情報保護法・特定商取引法に基づく表記の要否、子どもの利用に関する表記は、公開前に確認する。 -->
-
     <h2>1. 基本方針</h2>
     <p>
       Nagi は、あなたが入力した文章を、開発者や第三者のサーバーへ送信しません。
@@ -34,7 +27,7 @@
       開発者は、Nagi の利用を通じて個人情報を収集しません。
     </p>
     <p class="operator">
-      提供者: <span class="legal">【要確認: 提供者名（個人開発者の氏名または屋号）】</span>
+      提供者: shiki-01
     </p>
 
     <h2>2. 収集する情報</h2>
@@ -98,7 +91,7 @@
     <p>
       更新確認で送られる情報は、確認先のサーバーへの接続に必要なもの（IP アドレス、User-Agent など、通常の通信で相手に伝わる情報）に限り、
       入力内容・学習データ・端末を識別する固有の ID は含みません。
-      <span class="legal">【要確認: 確認先サーバーのアクセスログの保存期間と取り扱い】</span>
+      確認先（Cloudflare Pages）および配布元（GitHub Releases / Hugging Face 等）のサーバーでは、配信や不正アクセス対策のために一時的なアクセスログが処理される場合がありますが、開発者側で個人を特定する収集・保存・解析は行いません。
     </p>
     <p class="note">
       現在の TestFlight 版は、辞書とモデルをファイルから取り込む方式です。
@@ -146,14 +139,13 @@
       キーボード編集ページ（/custom-keyboard）で作成した内容は、お使いのブラウザの localStorage にのみ保存され、サーバーへは送信されません。
     </p>
     <p>
-      <span class="legal">【要確認: ホスティング先決定後、そのサービスが記録するアクセスログ（IP アドレス等）の取り扱いを追記】</span>
+      このサイトは Cloudflare Pages で配信しています。配信および不正アクセス対策のため、Cloudflare のインフラ側で一時的なアクセスログ（IP アドレス、リクエスト URL、User-Agent 等）が処理される場合があります。開発者側ではこれらを個人特定や解析の目的で収集・保存・第三者提供せず、取り扱いは Cloudflare のプライバシーポリシーに従います。
     </p>
 
     <h2>10. 子どもの利用</h2>
     <p>
-      Nagi は、子どもを対象にしたアプリではなく、年齢の確認や子どもからの情報収集を行いません。
-      そもそも、利用者の個人情報を収集しません。
-      <span class="legal">【要確認: 年齢区分の表記（App Store の年齢制限の回答との整合）】</span>
+      Nagi は、子ども向けカテゴリを対象にしたアプリではなく、年齢の確認や子どもからの情報収集を行いません。
+      そもそも、利用者の個人情報を収集しません。App Store における年齢区分は「4+」を想定しています。
     </p>
 
     <h2>11. 変更履歴</h2>
@@ -162,7 +154,7 @@
       入力内容の取り扱いが変わるような重要な変更は、アプリ内または GitHub のリリースノートでもお知らせします。
     </p>
     <ul>
-      <li><span class="legal">【要確認: 施行日】</span>: 初版</li>
+      <li>2026年12月15日: 初版施行</li>
     </ul>
 
     <h2>12. お問い合わせ</h2>
@@ -173,19 +165,3 @@
     </p>
   </div>
 </main>
-
-<style>
-  .legal {
-    background: var(--danger-soft);
-    color: var(--danger);
-    border-radius: 4px;
-    padding: 0 4px;
-    font-weight: 600;
-  }
-  .legal-note {
-    border-left: 3px solid var(--danger);
-    background: var(--surface);
-    padding: 10px 16px;
-    margin-top: 32px;
-  }
-</style>
