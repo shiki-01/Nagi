@@ -329,3 +329,104 @@ fn two_instances_merge_their_bigrams() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn server_with_mock_model(dir: &Path, config: Config, model: nagi_infer::MockModel) -> Server {
+    let learn_path = dir.join("learning.tsv");
+    let (learner, _) = Learner::load(&learn_path, LearnConfig::default()).unwrap();
+    let runtime = Runtime::new(
+        SYSTEM,
+        true,
+        Tunables::from_config(&config),
+        learner,
+        Some(learn_path),
+    );
+    let dict = dict();
+    runtime.set_overlay(dict.make_overlay(&nagi_dict::UserDictionary::default()));
+    let pipeline = Arc::new(Pipeline::new(
+        Some(dict.clone()),
+        Some(Box::new(model)),
+        runtime.clone(),
+    ));
+    let mut reload = Reloadable::detached();
+    reload.dict = Some(dict);
+    let mut s = Server::from_built(Built {
+        pipeline,
+        runtime,
+        config,
+        reload,
+        notes: Vec::new(),
+    });
+    send(
+        &mut s,
+        "initialize",
+        json!({"protocol_version":1,"client_name":"t","client_version":"0","os":"test"}),
+    );
+    s
+}
+
+#[test]
+fn next_word_llm_supplements_bigrams_dedups_and_respects_flags() {
+    assert!(!Config::default().predict.next_word_llm);
+
+    let make_model = || {
+        let mut m = nagi_infer::MockModel::new();
+        m.insert_next_words(
+            "今日".to_string(),
+            vec!["は".to_string(), "も".to_string(), "の".to_string()],
+        );
+        m
+    };
+
+    // 1. next_word_llm = false（既定）のときは LLM 候補を足さない
+    let dir_off = temp_dir("llm-off");
+    let mut cfg_off = Config::default();
+    cfg_off.predict.next_word = true;
+    cfg_off.predict.next_word_llm = false;
+    let mut s_off = server_with_mock_model(&dir_off, cfg_off, make_model());
+    let r = commit_word(&mut s_off, "a", "kyou");
+    assert_eq!(r["commit"], "今日");
+    assert!(surfaces(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&dir_off);
+
+    // 2. next_word = true && next_word_llm = true のとき LLM 候補が出る（出所は llm）
+    let dir_on = temp_dir("llm-on");
+    let mut cfg_on = Config::default();
+    cfg_on.predict.next_word = true;
+    cfg_on.predict.next_word_llm = true;
+    cfg_on.predict.next_word_count = 5;
+    let mut s_on = server_with_mock_model(&dir_on, cfg_on, make_model());
+    let r = commit_word(&mut s_on, "a", "kyou");
+    assert_eq!(r["commit"], "今日");
+    assert_eq!(surfaces(&r), ["は", "も", "の"]);
+    assert_eq!(r["candidates"]["items"][0]["sources"], json!(["llm"]));
+
+    // 3. バイグラム（「今日 → は」）を学習させるとバイグラムが先頭（learned）になり、
+    //    LLM 側の重複（「は」）を除いて残りが後ろに並ぶ
+    let r = commit_word(&mut s_on, "a", "ha");
+    assert_eq!(r["commit"], "は");
+    // 学習済みバイグラム「今日 → は」を作った状態で、別セッションから「今日」を確定
+    let r = commit_word(&mut s_on, "b", "kyou");
+    assert_eq!(surfaces(&r), ["は", "も", "の"]);
+    assert_eq!(r["candidates"]["items"][0]["sources"], json!(["learned"]));
+    assert_eq!(r["candidates"]["items"][1]["sources"], json!(["llm"]));
+    assert_eq!(r["candidates"]["items"][2]["sources"], json!(["llm"]));
+
+    // 4. secure input 中および学習停止アプリでは LLM 候補も抑止される
+    send(
+        &mut s_on,
+        "set_context",
+        json!({"session_id":"sec","secure_input":true}),
+    );
+    let r = commit_word(&mut s_on, "sec", "kyou");
+    assert!(surfaces(&r).is_empty(), "secure input 中は出さない");
+
+    send(
+        &mut s_on,
+        "set_context",
+        json!({"session_id":"pw","app_id":"com.1password.1password"}),
+    );
+    let r = commit_word(&mut s_on, "pw", "kyou");
+    assert!(surfaces(&r).is_empty(), "停止アプリでは出さない");
+
+    let _ = std::fs::remove_dir_all(&dir_on);
+}

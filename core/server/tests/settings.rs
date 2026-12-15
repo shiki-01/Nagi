@@ -112,6 +112,11 @@ fn get_settings_returns_defaults_and_not_explicit() {
         i["platforms"] == expected
     }));
     assert_eq!(item(&snap, "conversion.model")["value"], Value::Null);
+    assert_eq!(
+        item(&snap, "predict.next_word_llm")["value"],
+        json!({"type":"bool","value":false})
+    );
+    assert_eq!(item(&snap, "predict.next_word_llm")["level"], "detail");
     let mode = item(&snap, "profile.mode");
     assert_eq!(mode["value"], json!({"type":"text","value":"auto"}));
     assert_eq!(mode["kind"]["type"], "choice");

@@ -705,6 +705,8 @@ pub struct PredictSection {
     pub next_word: bool,
     /// 次語予測の候補数。既定: 5。
     pub next_word_count: usize,
+    /// 次語予測の候補を変換用 LLM で補完するかどうか。既定: false。
+    pub next_word_llm: bool,
 }
 
 impl Default for PredictSection {
@@ -714,6 +716,7 @@ impl Default for PredictSection {
             min_chars: 1,
             next_word: false,
             next_word_count: 5,
+            next_word_llm: false,
         }
     }
 }
@@ -1717,7 +1720,13 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
             "forget_days",
             "disabled_apps",
         ],
-        "predict" => &["enabled", "min_chars", "next_word", "next_word_count"],
+        "predict" => &[
+            "enabled",
+            "min_chars",
+            "next_word",
+            "next_word_count",
+            "next_word_llm",
+        ],
         "rewriter" => &["emoji", "kaomoji"],
         "convert" => &[
             "calculator",

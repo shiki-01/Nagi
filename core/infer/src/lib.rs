@@ -138,6 +138,13 @@ pub trait ConversionModel: Send {
     fn set_active(&mut self, _active: bool) -> Result<(), InferError> {
         Ok(())
     }
+
+    /// 直前文脈（確定直後の文字列 `left_context`）に続く短い次語候補（最大 `limit` 件）を返す。
+    ///
+    /// 既定実装は非対応（空を返す）。
+    fn predict_next_words(&mut self, _left_context: &str, _limit: usize) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// プロンプト形式をモデルごとに吸収するトレイト
@@ -238,6 +245,7 @@ impl PromptAdapter for ZenzV3Adapter {
 /// 読み → 表記の固定マッピングを使用。テストおよび feature OFF のビルド検証用。
 pub struct MockModel {
     table: HashMap<String, String>,
+    next_words: HashMap<String, Vec<String>>,
 }
 
 impl MockModel {
@@ -245,12 +253,39 @@ impl MockModel {
     pub fn new() -> Self {
         Self {
             table: HashMap::new(),
+            next_words: HashMap::new(),
         }
     }
 
     /// マッピングを追加
     pub fn insert(&mut self, reading: String, surface: String) {
         self.table.insert(reading, surface);
+    }
+
+    /// 次語予測のモック候補を追加（`left_context` またはその末尾が一致するとき返す）
+    pub fn insert_next_words(&mut self, left_context: String, words: Vec<String>) {
+        self.next_words.insert(left_context, words);
+    }
+}
+
+/// LLM が生成した次語の続きを 1 語分・安全長に整形する（改行・制御文字・私用領域を打ち切る）
+pub fn clean_next_word_candidate(raw: &str) -> Option<String> {
+    const MAX_NEXT_WORD_CHARS: usize = 12;
+    let trimmed = raw.trim_start();
+    let end = trimmed
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_control()
+                || c.is_whitespace()
+                || *c == '\u{fffd}'
+                || ('\u{e000}'..='\u{f8ff}').contains(c)
+        })
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let word = trimmed[..end].trim();
+    if word.is_empty() || word.chars().count() > MAX_NEXT_WORD_CHARS {
+        None
+    } else {
+        Some(word.to_string())
     }
 }
 
@@ -300,6 +335,25 @@ impl ConversionModel for MockModel {
                 }
             })
             .collect())
+    }
+
+    fn predict_next_words(&mut self, left_context: &str, limit: usize) -> Vec<String> {
+        if limit == 0 || left_context.is_empty() {
+            return Vec::new();
+        }
+        let found = self.next_words.get(left_context).or_else(|| {
+            self.next_words
+                .iter()
+                .filter(|(k, _)| !k.is_empty() && left_context.ends_with(k.as_str()))
+                .max_by_key(|(k, _)| k.len())
+                .map(|(_, v)| v)
+        });
+        found
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .take(limit)
+            .collect()
     }
 }
 /// llama.cpp による変換モデル（feature `llama` で有効）
@@ -1091,6 +1145,89 @@ pub mod llama {
             }
             Ok(())
         }
+
+        fn predict_next_words(&mut self, left_context: &str, limit: usize) -> Vec<String> {
+            const MAX_NEXT_WORD_TOKENS: usize = 8;
+            if limit == 0 || left_context.trim().is_empty() {
+                return Vec::new();
+            }
+            let Some(model) = self.model.as_deref() else {
+                return Vec::new();
+            };
+            let context = ZenzV3Adapter::take_last_n_chars(left_context, 40);
+            let prompt_ids = self.tokenizer.encode(&context);
+            let n_ctx = self.options.n_ctx as usize;
+            if prompt_ids.is_empty() || prompt_ids.len() + MAX_NEXT_WORD_TOKENS >= n_ctx {
+                return Vec::new();
+            }
+            if self.ctx.is_none() {
+                self.cached_prompt.clear();
+            }
+            let Ok(ctx) = Self::ensure_ctx(&mut self.ctx, model, &self.backend, &self.options)
+            else {
+                return Vec::new();
+            };
+            let cached = std::mem::take(&mut self.cached_prompt);
+            let mut batch = LlamaBatch::new(n_ctx, 1);
+            if Self::prefill(ctx, &mut batch, &prompt_ids, &cached, None).is_err() {
+                ctx.clear_kv_cache();
+                return Vec::new();
+            }
+            let first_logits = ctx.get_logits_ith(batch.n_tokens() - 1).to_vec();
+            let width = limit.clamp(1, self.options.max_beam_width as usize);
+            let hyps = if width <= 1 {
+                let res = Self::greedy_decode(
+                    ctx,
+                    &mut batch,
+                    first_logits,
+                    prompt_ids.len(),
+                    n_ctx,
+                    MAX_NEXT_WORD_TOKENS,
+                    &self.stop_ids,
+                    &[],
+                    None,
+                );
+                if ctx
+                    .kv_cache_seq_rm(0, Some(prompt_ids.len() as u32), None)
+                    .is_ok()
+                {
+                    self.cached_prompt.clone_from(&prompt_ids);
+                }
+                res.map(|h| vec![h])
+            } else {
+                let res = Self::beam_search(
+                    ctx,
+                    &mut batch,
+                    &first_logits,
+                    prompt_ids.len(),
+                    n_ctx,
+                    MAX_NEXT_WORD_TOKENS,
+                    width,
+                    &self.stop_ids,
+                    None,
+                );
+                ctx.clear_kv_cache();
+                res
+            };
+            let Ok(hyps) = hyps else {
+                ctx.clear_kv_cache();
+                self.cached_prompt.clear();
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (tokens, _) in hyps {
+                let decoded = self.tokenizer.decode(&tokens);
+                if let Some(word) = clean_next_word_candidate(&decoded)
+                    && !out.contains(&word)
+                {
+                    out.push(word);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            out
+        }
     }
 
     /// `logits` のソフトマックスで、`ids` のいずれかが選ばれる確率の対数
@@ -1742,5 +1879,32 @@ mod tests {
             })
             .expect("beam");
         assert!(hyps.len() <= 2, "{hyps:?}");
+    }
+
+    #[test]
+    fn mock_model_predict_next_words_and_clean_helper() {
+        let mut model = MockModel::new();
+        assert!(model.predict_next_words("今日", 3).is_empty());
+        model.insert_next_words(
+            "今日".to_string(),
+            vec!["は".to_string(), "も".to_string(), "の".to_string()],
+        );
+        assert_eq!(model.predict_next_words("今日", 2), ["は", "も"]);
+        assert_eq!(
+            model.predict_next_words("やはり今日", 3),
+            ["は", "も", "の"]
+        );
+        assert!(model.predict_next_words("今日", 0).is_empty());
+
+        assert_eq!(
+            clean_next_word_candidate("  いい天気\n次").as_deref(),
+            Some("いい天気")
+        );
+        assert_eq!(clean_next_word_candidate("\u{ee00}x"), None);
+        assert_eq!(clean_next_word_candidate("   "), None);
+        assert_eq!(
+            clean_next_word_candidate("あいうえおかきくけこさしす"),
+            None
+        );
     }
 }

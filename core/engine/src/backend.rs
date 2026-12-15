@@ -235,6 +235,19 @@ pub trait ConversionBackend: Send + Sync {
         Vec::new()
     }
 
+    /// 確定直後の次語予測（直前文脈 `left_context` 付き）。
+    /// `left_context` には直前確定語 `prev` 以前の文脈が含まれる（既定実装は [`Self::predict_next`] へ委譲）
+    fn predict_next_with_context(
+        &self,
+        ctx: &CommitContext<'_>,
+        prev: &str,
+        left_context: &str,
+        limit: usize,
+    ) -> Vec<BackendCandidate> {
+        let _ = left_context;
+        self.predict_next(ctx, prev, limit)
+    }
+
     /// 確定済みの表記（surface）から読みを推定し、文節に区切る（`reconvert` 用）。
     /// 辞書を持たないバックエンドは非対応でよい（既定実装は非対応。空を返す）
     fn reconvert(&self, surface: &str) -> Vec<BackendSegment> {

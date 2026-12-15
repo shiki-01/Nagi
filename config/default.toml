@@ -346,6 +346,12 @@ next_word = false
 # 既定: 5
 next_word_count = 5
 
+# 次語予測の候補が足りないとき、変換用 LLM（ロード済みの場合）で直前文脈の続きを補完する
+# predict.next_word = true のときだけ働く（学習停止中・secure input 中は抑止）
+# true = 有効、false = 無効
+# 既定: false
+next_word_llm = false
+
 [rewriter]
 # 読みから絵文字の候補を出す（「わらう」→ 😄 など）。変換候補の後ろ（Rewriter の位置）に加わる
 # ユーザー辞書の同じ読みの語・変換モデルの結果より前には出ない

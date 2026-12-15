@@ -117,6 +117,8 @@ pub struct Tunables {
     pub learning_enabled: bool,
     /// `predict.next_word`（確定直後の次語予測。バイグラムの記録と表示の両方を決める）
     pub next_word_enabled: bool,
+    /// `predict.next_word_llm`（次語予測が足りないときに変換用 LLM で直前文脈の続きを補完するか）
+    pub next_word_llm: bool,
     /// 学習しないアプリの識別子
     pub disabled_apps: Vec<String>,
     /// 候補の出所の優先順（`ranking.source_order`）
@@ -200,6 +202,7 @@ impl Tunables {
             persona: config.profile.persona.clone(),
             learning_enabled: config.learning.enabled,
             next_word_enabled: config.predict.next_word,
+            next_word_llm: config.predict.next_word_llm,
             disabled_apps: config.learning.disabled_apps.clone(),
             ranking: config
                 .ranking

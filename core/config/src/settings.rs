@@ -623,6 +623,13 @@ pub fn definitions() -> Vec<SettingDef> {
             int(1, 10, 1),
         ),
         def(
+            "predict.next_word_llm",
+            "予測変換",
+            "次語予測に LLM を使う",
+            "学習した次語候補が上限に満たないとき、変換用 LLM で直前文脈の続きを補完します。",
+            SettingKind::Bool,
+        ),
+        def(
             "rewriter.emoji",
             "表記の候補",
             "絵文字の候補",
@@ -1012,6 +1019,7 @@ fn from_config(config: &Config, key: &str) -> Option<SettingValue> {
         "predict.min_chars" => Some(n(config.predict.min_chars)),
         "predict.next_word" => Some(Bool(config.predict.next_word)),
         "predict.next_word_count" => Some(n(config.predict.next_word_count)),
+        "predict.next_word_llm" => Some(Bool(config.predict.next_word_llm)),
         "update.auto_check" => Some(Bool(config.update.auto_check)),
         "apps.code_mode" => Some(Text(config.apps.code_mode.as_str().to_string())),
         "apps.chat_mode" => Some(Text(config.apps.chat_mode.as_str().to_string())),
@@ -1684,13 +1692,18 @@ mod tests {
     fn next_word_definitions() {
         let defs = definitions();
         let get = |k: &str| defs.iter().find(|d| d.key == k).unwrap();
-        for key in ["predict.next_word", "predict.next_word_count"] {
+        for key in [
+            "predict.next_word",
+            "predict.next_word_count",
+            "predict.next_word_llm",
+        ] {
             assert_eq!(get(key).level, SettingLevel::Detail, "{key}");
             assert_eq!(get(key).platforms, SettingPlatforms::Both, "{key}");
         }
         let c = crate::Config::default();
         assert!(!c.predict.next_word);
         assert_eq!(c.predict.next_word_count, 5);
+        assert!(!c.predict.next_word_llm);
         assert!(validate_value(get("predict.next_word_count"), &SettingValue::Int(10)).is_ok());
         assert!(validate_value(get("predict.next_word_count"), &SettingValue::Int(11)).is_err());
         assert!(validate_value(get("predict.next_word_count"), &SettingValue::Int(0)).is_err());
@@ -1699,6 +1712,7 @@ mod tests {
             &[
                 set("predict.next_word", SettingValue::Bool(true)),
                 set("predict.next_word_count", SettingValue::Int(3)),
+                set("predict.next_word_llm", SettingValue::Bool(true)),
             ],
         )
         .unwrap();
@@ -1706,6 +1720,7 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
         assert!(c.predict.next_word);
         assert_eq!(c.predict.next_word_count, 3);
+        assert!(c.predict.next_word_llm);
     }
 
     #[test]

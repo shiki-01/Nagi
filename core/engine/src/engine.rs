@@ -5680,7 +5680,16 @@ impl Engine {
             secure_input: sess.effective_secure_input(),
         };
         let limit = self.config.next_word_count.clamp(1, 10);
-        sess.next_words = self.backend.predict_next(&ctx, &prev, limit);
+        let left = if sess.left_context.ends_with(&prev) {
+            sess.left_context.clone()
+        } else {
+            let mut s = sess.left_context.clone();
+            s.push_str(&prev);
+            tail_chars(&s, LEFT_CONTEXT_CHARS)
+        };
+        sess.next_words = self
+            .backend
+            .predict_next_with_context(&ctx, &prev, &left, limit);
         sess.next_words.truncate(limit);
     }
 

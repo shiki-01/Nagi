@@ -1331,6 +1331,68 @@ impl Pipeline {
         truncate_keeping_fuzzy(&mut out, limit);
         out
     }
+
+    fn predict_next_inner(
+        &self,
+        ctx: &CommitContext<'_>,
+        prev: &str,
+        left_context: &str,
+        limit: usize,
+    ) -> Vec<BackendCandidate> {
+        // 学習を止める状況（設定・secure input・停止アプリ）では出さない
+        if prev.is_empty() || limit == 0 || !self.learning_ok(ctx) {
+            return Vec::new();
+        }
+        // 次の語の読みは分からないので、抑制語は表記だけで照合する
+        let sup = self.suppressions();
+        let mut out: Vec<BackendCandidate> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (surface, _) in self.runtime.next_word_lookup(prev, limit) {
+            if !sup.contains_surface(&surface) && seen.insert(surface.clone()) {
+                out.push(BackendCandidate {
+                    surface,
+                    sources: vec![CandidateSource::Learned],
+                    reading: None,
+                });
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        let tunables = self.runtime.tunables();
+        if tunables.next_word_enabled && tunables.next_word_llm && out.len() < limit {
+            let eff = self.runtime.effective();
+            if eff.use_llm
+                && let Some(llm) = self.llm.get()
+                && !llm.state.is_unloaded()
+                && let Ok(mut model) = llm.model.try_lock()
+                && !llm.state.is_unloaded()
+            {
+                model.set_n_threads(eff.n_threads);
+                let context = if left_context.is_empty() {
+                    prev
+                } else {
+                    left_context
+                };
+                for surface in model.predict_next_words(context, limit) {
+                    if !surface.trim().is_empty()
+                        && !sup.contains_surface(&surface)
+                        && seen.insert(surface.clone())
+                    {
+                        out.push(BackendCandidate {
+                            surface,
+                            sources: vec![CandidateSource::Llm],
+                            reading: None,
+                        });
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 impl ConversionBackend for Pipeline {
@@ -1619,22 +1681,17 @@ impl ConversionBackend for Pipeline {
         prev: &str,
         limit: usize,
     ) -> Vec<BackendCandidate> {
-        // 学習を止める状況（設定・secure input・停止アプリ）では出さない
-        if prev.is_empty() || !self.learning_ok(ctx) {
-            return Vec::new();
-        }
-        // 次の語の読みは分からないので、抑制語は表記だけで照合する
-        let sup = self.suppressions();
-        self.runtime
-            .next_word_lookup(prev, limit)
-            .into_iter()
-            .filter(|(surface, _)| !sup.contains_surface(surface))
-            .map(|(surface, _)| BackendCandidate {
-                surface,
-                sources: vec![CandidateSource::Learned],
-                reading: None,
-            })
-            .collect()
+        self.predict_next_inner(ctx, prev, prev, limit)
+    }
+
+    fn predict_next_with_context(
+        &self,
+        ctx: &CommitContext<'_>,
+        prev: &str,
+        left_context: &str,
+        limit: usize,
+    ) -> Vec<BackendCandidate> {
+        self.predict_next_inner(ctx, prev, left_context, limit)
     }
 
     fn predict(
