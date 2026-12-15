@@ -43,6 +43,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $DllName = 'nagi_windows_tsf.dll'
+# 任意の追加 DLL（install.ps1 が zip に入っていたときだけ配置したもの）
+$X86DllName = 'nagi_windows_tsf_x86.dll'
+$Arm64xDllName = 'nagi_windows_tsf_arm64x.dll'
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nagi'
 
 function Say([string]$Message) { Write-Host "nagi: $Message" }
@@ -78,6 +81,21 @@ function Get-Regsvr32 {
         return (Join-Path $env:SystemRoot 'System32\regsvr32.exe')
     }
     return (Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe')
+}
+
+# 32bit（WoW64）の regsvr32。無ければ $null（install.ps1 と同じ）
+function Get-Regsvr32X86 {
+    $path = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    if (Test-Path -LiteralPath $path) { return $path }
+    return $null
+}
+
+# 登録を解除する。失敗は警告にとどめる（残りの手順は続ける）
+function Unregister-Dll([string]$Regsvr32, [string]$Dll, [string]$Label) {
+    $process = Start-Process -FilePath $Regsvr32 -ArgumentList @('/u', '/s', ('"{0}"' -f $Dll)) -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        Say "警告: regsvr32 /u（$Label）が終了コード $($process.ExitCode) で終わりました。登録が残っている場合は、設定の言語オプションから Nagi を削除してください"
+    }
 }
 
 # 次の再起動時に削除するよう予約する（MOVEFILE_DELAY_UNTIL_REBOOT = 4）
@@ -120,13 +138,20 @@ function Uninstall-Privileged {
     # 動作中の imserver（`.old` も含む）を先に止める。使用中のままだと exe を消せず、再起動まで残る
     Get-InstalledSettingsGui $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
     Get-InstalledEngines $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $dll) {
-        $process = Start-Process -FilePath (Get-Regsvr32) -ArgumentList @('/u', '/s', ('"{0}"' -f $dll)) -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-            Say "警告: regsvr32 /u が終了コード $($process.ExitCode) で終わりました。登録が残っている場合は、設定の言語オプションから Nagi を削除してください"
-        }
-    } else {
+    # 64bit 側の登録は CLSID に 1 つだけで、ARM64X 版（あれば）も通常版も同じキーを消す。存在するものを順に解除する
+    $primaries = @($DllName, $Arm64xDllName) | ForEach-Object { Join-Path $InstallDir $_ } | Where-Object { Test-Path -LiteralPath $_ }
+    if (@($primaries).Count -eq 0) {
         Say "DLL が見つかりません（登録解除を飛ばします）: $dll"
+    }
+    foreach ($primary in $primaries) {
+        Unregister-Dll (Get-Regsvr32) $primary '64bit'
+    }
+    # 32bit（WoW64）側の登録
+    $x86 = Join-Path $InstallDir $X86DllName
+    if (Test-Path -LiteralPath $x86) {
+        $regsvrX86 = Get-Regsvr32X86
+        if ($regsvrX86) { Unregister-Dll $regsvrX86 $x86 '32bit' }
+        else { Say 'SysWOW64 の regsvr32 が見つからないため、32bit 版の登録解除を飛ばします' }
     }
 
     if (Test-Path -LiteralPath $InstallDir) {

@@ -59,9 +59,10 @@ pub fn module_path() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
 }
 
-/// この DLL のあるディレクトリ
+/// `imserver.exe` / `nagi-settings.exe` / `nagi.ico` のあるインストール先。
+/// 通常は DLL と同じディレクトリ。32bit 版が `x86\` に置かれたときは親（64bit 版と実行ファイルを共用）
 pub fn module_directory() -> Option<PathBuf> {
-    module_path()?.parent().map(PathBuf::from)
+    nagi_windows::registration::install_root(&module_path()?)
 }
 
 #[implement(IClassFactory)]

@@ -5,6 +5,8 @@
 
   署名対象: windows-release.yml の sign ジョブが GitHub の artifact（外側は zip）として送る、
     <arch>/nagi_windows_tsf.dll  <arch>/imserver.exe  <arch>/nagi-settings.exe   （<arch> は x86_64 と aarch64）
+    <arch>/nagi_windows_tsf_x86.dll                      （32bit ホスト用。x86_64 / aarch64 の両 zip。存在するときだけ）
+    aarch64/nagi_windows_tsf_arm64x.dll                  （ARM64X ハイブリッド。aarch64 の zip のみ。存在するときだけ）
   のうち Nagi 自身のバイナリだけ。ファイル名を明示し、`*.dll` / `*.exe` のワイルドカードは使わない
   （第三者の DLL を巻き込まないため。imserver が必要とする DLL を同梱するようになっても、ここに足さない限り署名されない）。
   ARM64 を載せない実行（arm64=false）でも、一致するファイルだけが署名される。
@@ -14,6 +16,8 @@
     <pe-file-set>
       <include path="**/nagi_windows_tsf.dll" />
       <include path="**/imserver.exe" />
+      <include path="**/nagi_windows_tsf_x86.dll" />
+      <include path="**/nagi_windows_tsf_arm64x.dll" />
       <include path="**/nagi-settings.exe" />
       <authenticode-sign />
     </pe-file-set>

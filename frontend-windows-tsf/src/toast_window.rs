@@ -23,11 +23,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HTTRANSPARENT, HWND_TOPMOST,
-    KillTimer, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GWLP_USERDATA, HTTRANSPARENT, HWND_TOPMOST, KillTimer,
+    MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer,
+    SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -133,7 +133,7 @@ impl ToastWindow {
             return None;
         };
         let ptr = into_user_data(Box::new(RefCell::new(None::<Paint>)));
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr) };
+        unsafe { win::set_window_long_ptr(hwnd, GWLP_USERDATA, ptr) };
         self.paint.set(ptr);
         self.hwnd.set(hwnd);
         Some(hwnd)
@@ -342,7 +342,7 @@ fn draw(hwnd: HWND) {
     if hdc.is_invalid() {
         return;
     }
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
     if let Some(cell) = unsafe { user_data_ref::<PaintCell>(ptr) }
         && let Some(paint) = cell.borrow().as_ref()
     {
@@ -395,9 +395,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_NCDESTROY => {
-            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
             unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                win::set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 drop_user_data::<PaintCell>(ptr);
                 win::default_proc(hwnd, msg, wparam, lparam)
             }

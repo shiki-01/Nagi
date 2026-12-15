@@ -9,6 +9,28 @@
 /// `InprocServer32` の `ThreadingModel`
 pub const THREADING_MODEL: &str = "Both";
 
+/// 32bit（WoW64 / `i686`）ホスト用 DLL のサブディレクトリ名。`x86\nagi_windows_tsf.dll` と置いてもよい
+pub const X86_SUBDIR: &str = "x86";
+
+/// DLL のパスから、`imserver.exe` / `nagi-settings.exe` / `nagi.ico` を置くインストール先を求める。
+///
+/// 通常（`nagi_windows_tsf.dll`・`nagi_windows_tsf_x86.dll` など）は DLL と同じディレクトリ。
+/// 32bit 版を `x86` サブディレクトリに置いた場合（`<root>\x86\nagi_windows_tsf.dll`）は親の `<root>`。
+/// 実行ファイルは 64bit 版を共用する（32bit ホストの DLL は同じ 64bit の imserver に接続するだけ）
+pub fn install_root(dll_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = dll_path.parent()?;
+    let in_x86 = dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(X86_SUBDIR));
+    if in_x86 {
+        // 親が無い（`x86/foo.dll` のような相対パス）ときは DLL のあるディレクトリのまま
+        if let Some(root) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            return Some(root.to_path_buf());
+        }
+    }
+    Some(dir.to_path_buf())
+}
+
 /// `InprocServer32` キーに書く文字列値。`(値の名前, 値)`。名前 `None` は既定値
 pub fn inproc_server_values(dll_path: &str) -> Vec<(Option<&'static str>, String)> {
     vec![
@@ -39,6 +61,38 @@ pub fn display_description_value(dll_path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_root_same_dir_for_normal_and_x86_suffixed_dll() {
+        use std::path::{Path, PathBuf};
+        for name in ["nagi_windows_tsf.dll", "nagi_windows_tsf_x86.dll"] {
+            let p = Path::new("/pf/Nagi").join(name);
+            assert_eq!(install_root(&p), Some(PathBuf::from("/pf/Nagi")));
+        }
+    }
+
+    #[test]
+    fn install_root_goes_up_from_x86_subdir() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            install_root(Path::new("/pf/Nagi/x86/nagi_windows_tsf.dll")),
+            Some(PathBuf::from("/pf/Nagi"))
+        );
+        assert_eq!(
+            install_root(Path::new("/pf/Nagi/X86/nagi_windows_tsf.dll")),
+            Some(PathBuf::from("/pf/Nagi"))
+        );
+        // x86 を含むだけの別名ディレクトリは対象外
+        assert_eq!(
+            install_root(Path::new("/pf/Nagi/x86-old/nagi_windows_tsf.dll")),
+            Some(PathBuf::from("/pf/Nagi/x86-old"))
+        );
+        assert_eq!(
+            install_root(Path::new("x86/nagi_windows_tsf.dll")),
+            Some(PathBuf::from("x86"))
+        );
+        assert_eq!(install_root(Path::new("")), None);
+    }
 
     #[test]
     fn inproc_server_uses_both_threading_model() {

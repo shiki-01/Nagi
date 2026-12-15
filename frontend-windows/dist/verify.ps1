@@ -224,8 +224,12 @@ function Show-ImserverStatus {
 # tasklist /m はモジュール名しか出さないので、Get-Process の .Modules から FileName を読む。
 # 昇格が必要でモジュールを読めないプロセスは「確認できない」（WARN にしない）
 function Show-DllVersionStatus {
-    $currentPath = Join-Path $InstallDir 'nagi_windows_tsf.dll'
-    try { $currentPath = [System.IO.Path]::GetFullPath($currentPath) } catch { }
+    # 現行のパス: 通常の DLL に加え、32bit 版（x86）・ARM64X 版（install.ps1 が zip に入っていたときだけ配置）
+    $currentPaths = @('nagi_windows_tsf.dll', 'nagi_windows_tsf_x86.dll', 'nagi_windows_tsf_arm64x.dll') | ForEach-Object {
+        $candidate = Join-Path $InstallDir $_
+        try { $candidate = [System.IO.Path]::GetFullPath($candidate) } catch { }
+        $candidate
+    }
     $rows = @(& tasklist.exe /m nagi_windows_tsf* /fo csv /nh 2>$null | Where-Object { $_ -like '"*' })
     $pids = New-Object System.Collections.ArrayList
     foreach ($row in $rows) {
@@ -252,7 +256,7 @@ function Show-DllVersionStatus {
             else {
                 $full = $file
                 try { $full = [System.IO.Path]::GetFullPath($file) } catch { }
-                if ($full -ne $currentPath) { $isOld = $true }
+                if ($currentPaths -notcontains $full) { $isOld = $true }
             }
         }
         if ($isOld) { [void]$oldHosts.Add($label) }
@@ -284,8 +288,12 @@ function Invoke-Status {
     if ($installed) { Add-Result 'Nagi の導入' 'OK' ('VERSION ' + $version) @() }
     else { Add-Result 'Nagi の導入' 'NG' ('nagi_windows_tsf.dll がありません: ' + $InstallDir) @() }
 
+    foreach ($variant in @(@('nagi_windows_tsf_x86.dll', '32bit（WoW64）版'), @('nagi_windows_tsf_arm64x.dll', 'ARM64X 版（ARM64 + x64 エミュレーション）'))) {
+        if (Test-Path -LiteralPath (Join-Path $InstallDir $variant[0])) { Write-Info ('同梱: ' + $variant[0] + ' — ' + $variant[1]) }
+    }
+
     Write-Info 'Nagi の DLL を読み込んでいるプロセス（tasklist /m）:'
-    $listed = @(& tasklist.exe /m nagi_windows_tsf.dll 2>&1)
+    $listed = @(& tasklist.exe /m nagi_windows_tsf* 2>&1)
     foreach ($l in $listed) { Write-Info ('  ' + $l) }
     $loaded = @($listed | Where-Object { $_ -match '\.exe' -and $_ -notmatch '^\s*(Image Name|イメージ名)' })
     if ($loaded.Count -gt 0) { Add-Result 'DLL の読み込み' 'OK' ($loaded.Count.ToString() + ' プロセス') @() }

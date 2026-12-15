@@ -338,6 +338,46 @@ impl Drop for Fonts {
     }
 }
 
+/// `GetWindowLongPtrW`。32bit（i686）の `windows` クレートは `GetWindowLongW`（`i32`）の別名になり
+/// 戻り値の型が合わないため、ここでポインタ幅の差を吸収する
+///
+/// # Safety
+/// `hwnd` は有効なウィンドウで、`index` はそのウィンドウで読めるスロットであること
+pub unsafe fn get_window_long_ptr(
+    hwnd: HWND,
+    index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
+) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging as wm;
+    #[cfg(target_pointer_width = "64")]
+    unsafe {
+        wm::GetWindowLongPtrW(hwnd, index)
+    }
+    #[cfg(target_pointer_width = "32")]
+    unsafe {
+        wm::GetWindowLongW(hwnd, index) as isize
+    }
+}
+
+/// `SetWindowLongPtrW`（32bit では `SetWindowLongW`。値は 32bit に収まる）
+///
+/// # Safety
+/// `hwnd` は有効なウィンドウで、`index` はそのウィンドウで書けるスロットであること
+pub unsafe fn set_window_long_ptr(
+    hwnd: HWND,
+    index: windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX,
+    value: isize,
+) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging as wm;
+    #[cfg(target_pointer_width = "64")]
+    unsafe {
+        wm::SetWindowLongPtrW(hwnd, index, value)
+    }
+    #[cfg(target_pointer_width = "32")]
+    unsafe {
+        wm::SetWindowLongW(hwnd, index, value as i32) as isize
+    }
+}
+
 /// `*mut c_void` を介さずにユーザーデータを `Box<T>` として保持するための補助（`GWLP_USERDATA` 用）
 pub fn into_user_data<T>(value: Box<T>) -> isize {
     Box::into_raw(value) as *mut c_void as isize

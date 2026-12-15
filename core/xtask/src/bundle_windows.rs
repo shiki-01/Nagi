@@ -11,6 +11,10 @@
 //! ```text
 //! nagi_windows_tsf.dll   TSF の入力方式（COM の InprocServer32）
 //! imserver.exe           変換エンジン
+//! nagi_windows_tsf_x86.dll        （任意）32bit（WoW64 / `i686`）ホスト用の TSF DLL。同梱時は install.ps1 が
+//!                                 SysWOW64 の regsvr32 で追加登録する。imserver / settings は 64bit 版を共用
+//! nagi_windows_tsf_arm64x.dll     （任意・ARM64 のみ）ARM64X ハイブリッド DLL（ARM64 + ARM64EC）。同梱時は
+//!                                 install.ps1 が通常の ARM64 DLL の代わりにこれを登録し、x64 エミュレーションのアプリでも使えるようにする
 //! nagi-settings.exe      設定画面（ローカルの Web 画面を既定のブラウザで開く。decisions.md H-97）
 //! install.ps1 / uninstall.ps1 / verify.ps1（実機の検証用。docs/windows-verification.md）
 //! apply-update.ps1       取得済みの更新の適用（UAC 1 回。decisions.md H-95）
@@ -30,6 +34,22 @@ use sha2::{Digest, Sha256};
 
 /// TSF の DLL の名前（`frontend-windows-tsf` の cdylib）。
 pub const DLL_FILE: &str = "nagi_windows_tsf.dll";
+/// 32bit（`i686-pc-windows-msvc`）ホスト用 TSF DLL の zip 内の名前（任意）。
+pub const X86_DLL_FILE: &str = "nagi_windows_tsf_x86.dll";
+/// ARM64X ハイブリッド DLL（ARM64 + ARM64EC）の zip 内の名前（ARM64 の zip のみ・任意）。
+pub const ARM64X_DLL_FILE: &str = "nagi_windows_tsf_arm64x.dll";
+/// 32bit DLL のパスを渡す環境変数。未指定なら主 DLL と同じ場所の `nagi_windows_tsf_x86.dll`、
+/// 次に `<target>/i686-pc-windows-msvc/release/nagi_windows_tsf.dll` があれば使う
+pub const X86_DLL_ENV: &str = "NAGI_BUNDLE_DLL_X86";
+/// ARM64X DLL のパスを渡す環境変数（ARM64 のみ）。未指定なら主 DLL と同じ場所の
+/// `nagi_windows_tsf_arm64x.dll` があれば使う
+pub const ARM64X_DLL_ENV: &str = "NAGI_BUNDLE_DLL_ARM64X";
+/// `NAGI_BUNDLE_DLL_ARM64X` の別名（x64 互換 DLL。ARM64X ハイブリッドを指す）
+pub const X64_COMPAT_DLL_ENV: &str = "NAGI_BUNDLE_DLL_X64_COMPAT";
+/// i686 の Machine（IMAGE_FILE_MACHINE_I386）。
+const PE_MACHINE_I386: u16 = 0x014C;
+/// ARM64EC の Machine（IMAGE_FILE_MACHINE_ARM64EC）。ARM64X は ARM64（0xAA64）のヘッダを持つ。
+const PE_MACHINE_ARM64EC: u16 = 0xA641;
 /// エンジンの実行ファイル名。
 pub const IMSERVER_FILE: &str = "imserver.exe";
 /// 設定画面の実行ファイル名（`core/settings-ui` の bin。`nagi_windows::status::SETTINGS_GUI_EXE` と同じ）。
@@ -123,8 +143,19 @@ pub enum Source {
     Bytes(Vec<u8>),
 }
 
+/// 任意で同梱する追加の TSF DLL（32bit 版・ARM64X 版）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraDll {
+    /// zip 内の名前（`X86_DLL_FILE` / `ARM64X_DLL_FILE`）。
+    pub name: &'static str,
+    /// 元のファイル。
+    pub path: PathBuf,
+}
+
 /// 収集に使う入力パス。
 pub struct Inputs {
+    /// 任意の追加 DLL。空なら従来どおり（主 DLL・imserver・settings のみ）。
+    pub extra_dlls: Vec<ExtraDll>,
     pub dll: PathBuf,
     pub imserver: PathBuf,
     pub settings: PathBuf,
@@ -161,10 +192,18 @@ pub fn plan(inputs: &Inputs) -> Result<Vec<Entry>, String> {
         name: name.to_string(),
         source: Source::File(path),
     };
-    let entries = vec![
+    let mut entries = vec![
         file(DLL_FILE, inputs.dll.clone()),
         file(IMSERVER_FILE, inputs.imserver.clone()),
         file(SETTINGS_FILE, inputs.settings.clone()),
+    ];
+    entries.extend(
+        inputs
+            .extra_dlls
+            .iter()
+            .map(|d| file(d.name, d.path.clone())),
+    );
+    entries.extend([
         file(
             "install.ps1",
             repo.join("frontend-windows/dist/install.ps1"),
@@ -193,7 +232,7 @@ pub fn plan(inputs: &Inputs) -> Result<Vec<Entry>, String> {
             name: ARCH_FILE.to_string(),
             source: Source::Bytes(format!("{}\n", inputs.arch.as_str()).into_bytes()),
         },
-    ];
+    ]);
     for e in &entries {
         if let Source::File(p) = &e.source
             && !p.is_file()
@@ -328,6 +367,28 @@ fn run_signtool(signtool: &str, args: &[String], password: Option<&str>) -> Resu
     }
 }
 
+/// PE の検査と署名の対象か（TSF DLL（任意の追加分を含む）・imserver・settings）。
+fn is_pe_binary(name: &str) -> bool {
+    [
+        DLL_FILE,
+        X86_DLL_FILE,
+        ARM64X_DLL_FILE,
+        IMSERVER_FILE,
+        SETTINGS_FILE,
+    ]
+    .contains(&name)
+}
+
+/// ファイルごとに許す PE Machine。32bit 版は常に i386。ARM64X は ARM64 のヘッダを持つ（ARM64EC 単体も許す）。
+/// それ以外は zip のアーキテクチャと一致すること。
+fn allowed_machines(name: &str, arch: Arch) -> Vec<u16> {
+    match name {
+        X86_DLL_FILE => vec![PE_MACHINE_I386],
+        ARM64X_DLL_FILE => vec![Arch::Aarch64.pe_machine(), PE_MACHINE_ARM64EC],
+        _ => vec![arch.pe_machine()],
+    }
+}
+
 /// ステージング先のファイルを書き出す。
 fn stage(stage_dir: &Path, entries: &[Entry], arch: Arch) -> Result<(), String> {
     for e in entries {
@@ -336,18 +397,17 @@ fn stage(stage_dir: &Path, entries: &[Entry], arch: Arch) -> Result<(), String> 
                 .map_err(|err| format!("{} の読み込みに失敗しました: {err}", p.display()))?,
             Source::Bytes(b) => b.clone(),
         };
-        if (e.name == DLL_FILE || e.name == IMSERVER_FILE || e.name == SETTINGS_FILE)
-            && !looks_like_pe(&bytes)
-        {
+        let is_binary = is_pe_binary(&e.name);
+        if is_binary && !looks_like_pe(&bytes) {
             return Err(format!(
                 "{} が Windows の実行形式（PE）ではありません。MSVC ターゲットでビルドした成果物を指定してください",
                 e.name
             ));
         }
         // PE ヘッダを読めるときは、アーキテクチャの取り違え（x64 の DLL を ARM64 の zip に入れる等）を弾く
-        if (e.name == DLL_FILE || e.name == IMSERVER_FILE || e.name == SETTINGS_FILE)
+        if is_binary
             && let Some(machine) = pe_machine(&bytes)
-            && machine != arch.pe_machine()
+            && !allowed_machines(&e.name, arch).contains(&machine)
         {
             return Err(format!(
                 "{} のアーキテクチャ（PE Machine 0x{machine:04X}）が --arch {} と一致しません",
@@ -393,7 +453,11 @@ pub fn assemble(
 
     if let Some((signtool, pfx, timestamp_url)) = sign {
         let password = std::env::var(PFX_PASSWORD_ENV).ok();
-        for file in [DLL_FILE, IMSERVER_FILE, SETTINGS_FILE] {
+        for file in entries
+            .iter()
+            .map(|e| e.name.as_str())
+            .filter(|n| is_pe_binary(n))
+        {
             let target = stage_dir.join(file);
             run_signtool(
                 signtool,
@@ -427,6 +491,58 @@ fn default_artifact(target_dir: &Path, triple: Option<&str>, file: &str) -> Path
     p.join("release").join(file)
 }
 
+/// 任意の追加 DLL（32bit 版・ARM64X 版）を決める。環境変数 `NAGI_BUNDLE_DLL_X86` /
+/// `NAGI_BUNDLE_DLL_ARM64X`（別名 `NAGI_BUNDLE_DLL_X64_COMPAT`）で明示したパスは必ず存在すること。
+/// 未指定なら主 DLL と同じ場所の `nagi_windows_tsf_x86.dll` / `nagi_windows_tsf_arm64x.dll`、
+/// 32bit 版はさらに `<target>/i686-pc-windows-msvc/release/nagi_windows_tsf.dll` を探し、無ければ同梱しない
+/// （従来どおりの配布物）。`env` は環境変数の取得（テストで差し替える）
+fn detect_extra_dlls(
+    arch: Arch,
+    main_dll: &Path,
+    target_dir: &Path,
+    env: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<Vec<ExtraDll>, String> {
+    let sibling = |file: &str| main_dll.parent().map(|d| d.join(file));
+    let mut out = Vec::new();
+
+    let explicit_x86 = env(X86_DLL_ENV);
+    let x86 = match explicit_x86.clone() {
+        Some(p) => Some(p),
+        None => sibling(X86_DLL_FILE)
+            .into_iter()
+            .chain([default_artifact(
+                target_dir,
+                Some("i686-pc-windows-msvc"),
+                DLL_FILE,
+            )])
+            .find(|p| p.is_file()),
+    };
+    if let Some(path) = x86 {
+        out.push(ExtraDll {
+            name: X86_DLL_FILE,
+            path,
+        });
+    }
+
+    let explicit_arm64x = env(ARM64X_DLL_ENV).or_else(|| env(X64_COMPAT_DLL_ENV));
+    if arch == Arch::Aarch64 {
+        let arm64x = explicit_arm64x
+            .clone()
+            .or_else(|| sibling(ARM64X_DLL_FILE).filter(|p| p.is_file()));
+        if let Some(path) = arm64x {
+            out.push(ExtraDll {
+                name: ARM64X_DLL_FILE,
+                path,
+            });
+        }
+    } else if explicit_arm64x.is_some() {
+        return Err(format!(
+            "{ARM64X_DLL_ENV} は --arch aarch64 のときだけ指定できます"
+        ));
+    }
+    Ok(out)
+}
+
 pub fn run(opts: Options) -> Result<(), String> {
     let repo = repo_root();
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
@@ -441,11 +557,21 @@ pub fn run(opts: Options) -> Result<(), String> {
             opts.arch.as_str()
         ));
     }
+    let dll = opts
+        .dll
+        .unwrap_or_else(|| default_artifact(&target_dir, triple, DLL_FILE));
+    let extra_dlls = detect_extra_dlls(opts.arch, &dll, &target_dir, &|k| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    })?;
+    for d in &extra_dlls {
+        println!("追加の DLL を同梱します: {} ← {}", d.name, d.path.display());
+    }
     let inputs = Inputs {
+        extra_dlls,
         arch: opts.arch,
-        dll: opts
-            .dll
-            .unwrap_or_else(|| default_artifact(&target_dir, triple, DLL_FILE)),
+        dll,
         imserver: opts
             .imserver
             .unwrap_or_else(|| default_artifact(&target_dir, triple, IMSERVER_FILE)),
@@ -529,6 +655,7 @@ mod tests {
         let settings = root.join("c.exe");
         fs::write(&settings, b"MZ-settings").unwrap();
         Inputs {
+            extra_dlls: Vec::new(),
             dll,
             imserver: exe,
             settings,
@@ -647,6 +774,127 @@ mod tests {
                 "ARCH",
             ]
         );
+    }
+
+    #[test]
+    fn x86_dll_is_bundled_and_checksummed() {
+        let t = Temp::new("x86");
+        let mut inputs = fake_inputs(&t.0);
+        let x86 = t.0.join("x86.dll");
+        fs::write(&x86, fake_pe(0x014C)).unwrap();
+        inputs.extra_dlls.push(ExtraDll {
+            name: X86_DLL_FILE,
+            path: x86,
+        });
+        let names: Vec<String> = plan(&inputs).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names[3], X86_DLL_FILE);
+        let out = t.0.join("out");
+        fs::create_dir_all(&out).unwrap();
+        let files = read_zip(fs::read(assemble(&inputs, &out, None).unwrap()).unwrap());
+        assert!(
+            files
+                .iter()
+                .any(|(n, _)| n.ends_with("/nagi_windows_tsf_x86.dll"))
+        );
+        let sums = files
+            .iter()
+            .find(|(n, _)| n.ends_with("/SHA256SUMS"))
+            .unwrap();
+        assert!(String::from_utf8_lossy(&sums.1).contains("  nagi_windows_tsf_x86.dll"));
+    }
+
+    #[test]
+    fn x86_dll_must_be_i386_and_default_bundle_has_none() {
+        let t = Temp::new("x86bad");
+        let mut inputs = fake_inputs(&t.0);
+        let bad = t.0.join("x64.dll");
+        fs::write(&bad, fake_pe(0x8664)).unwrap(); // 64bit を x86 として渡した
+        inputs.extra_dlls.push(ExtraDll {
+            name: X86_DLL_FILE,
+            path: bad,
+        });
+        let err = assemble(&inputs, &t.0.join("out"), None).unwrap_err();
+        assert!(
+            err.contains("nagi_windows_tsf_x86.dll") && err.contains("一致しません"),
+            "{err}"
+        );
+        // 追加 DLL を渡さない従来の配布物には x86 / arm64x が入らない
+        let plain = fake_inputs(&t.0);
+        assert!(
+            plan(&plain)
+                .unwrap()
+                .iter()
+                .all(|e| !e.name.contains("_x86") && !e.name.contains("arm64x"))
+        );
+    }
+
+    #[test]
+    fn arm64x_dll_accepts_arm64_header_only_for_arm64_zip() {
+        let t = Temp::new("arm64x");
+        let mut inputs = fake_inputs(&t.0);
+        inputs.arch = Arch::Aarch64;
+        for p in [&inputs.dll, &inputs.imserver, &inputs.settings] {
+            fs::write(p, fake_pe(0xAA64)).unwrap();
+        }
+        let hybrid = t.0.join("hybrid.dll");
+        fs::write(&hybrid, fake_pe(0xAA64)).unwrap();
+        inputs.extra_dlls.push(ExtraDll {
+            name: ARM64X_DLL_FILE,
+            path: hybrid.clone(),
+        });
+        let out = t.0.join("out");
+        fs::create_dir_all(&out).unwrap();
+        assemble(&inputs, &out, None).unwrap();
+        // x64 の素の DLL は ARM64X ではない
+        fs::write(&hybrid, fake_pe(0x8664)).unwrap();
+        assert!(assemble(&inputs, &out, None).is_err());
+    }
+
+    #[test]
+    fn detect_extra_dlls_uses_env_siblings_and_skips_when_absent() {
+        let t = Temp::new("detect");
+        let main = t.0.join("bin").join(DLL_FILE);
+        fs::create_dir_all(main.parent().unwrap()).unwrap();
+        let none = |_: &str| None;
+        // 何も無ければ従来どおり追加なし
+        assert!(
+            detect_extra_dlls(Arch::X86_64, &main, &t.0, &none)
+                .unwrap()
+                .is_empty()
+        );
+        // 同階層の x86 を検出
+        let sib = main.with_file_name(X86_DLL_FILE);
+        fs::write(&sib, b"MZ").unwrap();
+        let got = detect_extra_dlls(Arch::X86_64, &main, &t.0, &none).unwrap();
+        assert_eq!(
+            got,
+            [ExtraDll {
+                name: X86_DLL_FILE,
+                path: sib
+            }]
+        );
+        // 環境変数が優先。X64_COMPAT は ARM64X の別名
+        let env = |k: &str| match k {
+            X86_DLL_ENV => Some(PathBuf::from("/e/x86.dll")),
+            X64_COMPAT_DLL_ENV => Some(PathBuf::from("/e/hybrid.dll")),
+            _ => None,
+        };
+        let got = detect_extra_dlls(Arch::Aarch64, &main, &t.0, &env).unwrap();
+        assert_eq!(
+            got,
+            [
+                ExtraDll {
+                    name: X86_DLL_FILE,
+                    path: PathBuf::from("/e/x86.dll")
+                },
+                ExtraDll {
+                    name: ARM64X_DLL_FILE,
+                    path: PathBuf::from("/e/hybrid.dll")
+                },
+            ]
+        );
+        // x64 の zip に ARM64X は入れられない
+        assert!(detect_extra_dlls(Arch::X86_64, &main, &t.0, &env).is_err());
     }
 
     #[test]

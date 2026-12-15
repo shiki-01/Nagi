@@ -68,10 +68,15 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $DllName = 'nagi_windows_tsf.dll'
+# 任意の追加 DLL（zip に入っているときだけ配置・登録する）
+#   32bit 版（i686）: 32bit（WoW64）のアプリ用。SysWOW64 の regsvr32 で登録する
+#   ARM64X 版（ARM64 の zip のみ）: ARM64 と x64 エミュレーションのアプリの両方で使える。登録すると通常の ARM64 版の代わりになる
+$X86DllName = 'nagi_windows_tsf_x86.dll'
+$Arm64xDllName = 'nagi_windows_tsf_arm64x.dll'
 $ExeName = 'imserver.exe'
 # 配置するファイル（SHA256SUMS に載っているもの + SHA256SUMS 自身）
 $PayloadFiles = @(
-    'nagi_windows_tsf.dll', 'imserver.exe', 'nagi-settings.exe', 'uninstall.ps1', 'verify.ps1', 'apply-update.ps1', 'README.md',
+    'nagi_windows_tsf.dll', 'nagi_windows_tsf_x86.dll', 'nagi_windows_tsf_arm64x.dll', 'imserver.exe', 'nagi-settings.exe', 'uninstall.ps1', 'verify.ps1', 'apply-update.ps1', 'README.md',
     'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'THIRD_PARTY_LICENSES.md',
     'VERSION', 'ARCH', 'SHA256SUMS'
 )
@@ -90,6 +95,21 @@ function Get-Regsvr32 {
         return (Join-Path $env:SystemRoot 'System32\regsvr32.exe')
     }
     return (Join-Path $env:SystemRoot 'Sysnative\regsvr32.exe')
+}
+
+# 32bit（WoW64）の regsvr32。SysWOW64 は 32bit プロセスから見ても同じパスで、x64 / ARM64 のどちらの Windows にもある
+# （ARM64 Windows では x86 エミュレーションで動く。SysArm32 の ARM32 版は使わない）。無ければ $null
+function Get-Regsvr32X86 {
+    $path = Join-Path $env:SystemRoot 'SysWOW64\regsvr32.exe'
+    if (Test-Path -LiteralPath $path) { return $path }
+    return $null
+}
+
+# regsvr32 を実行して終了コードを返す
+function Invoke-Regsvr32([string]$Regsvr32, [string[]]$Switches, [string]$Dll) {
+    $arguments = @($Switches) + ('"{0}"' -f $Dll)
+    $process = Start-Process -FilePath $Regsvr32 -ArgumentList $arguments -Wait -PassThru
+    return $process.ExitCode
 }
 
 # この PC の CPU のアーキテクチャ（x86_64 / aarch64）。ARM64 Windows で x64 エミュレーションの PowerShell から
@@ -332,9 +352,21 @@ function Install-Privileged([string]$SourceDir) {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($name in $PayloadFiles) {
-        # ARCH が無い版（x64 のみだった頃の zip）もそのまま入れられるようにする
-        if ($name -eq 'ARCH' -and -not (Test-Path -LiteralPath (Join-Path $SourceDir $name))) { continue }
+        # ARCH が無い版（x64 のみだった頃の zip）や、任意の追加 DLL が無い zip もそのまま入れられるようにする
+        $optionalFile = @('ARCH', $X86DllName, $Arm64xDllName) -contains $name
+        if ($optionalFile -and -not (Test-Path -LiteralPath (Join-Path $SourceDir $name))) { continue }
         Copy-Replacing (Join-Path $SourceDir $name) (Join-Path $InstallDir $name)
+    }
+    # 新しい zip に無い任意の DLL が前の版から残っていれば、登録を解除してから退避する（古い DLL を登録したままにしない）
+    foreach ($optional in @($X86DllName, $Arm64xDllName)) {
+        $stale = Join-Path $InstallDir $optional
+        if ((Test-Path -LiteralPath $stale) -and -not (Test-Path -LiteralPath (Join-Path $SourceDir $optional))) {
+            if ($optional -eq $X86DllName) {
+                $regsvrX86 = Get-Regsvr32X86
+                if ($regsvrX86) { [void](Invoke-Regsvr32 $regsvrX86 @('/u', '/s') $stale) }
+            }
+            try { Move-Item -LiteralPath $stale -Destination "$stale.old" -Force } catch { Say "警告: 古い $optional を退避できませんでした: $($_.Exception.Message)" }
+        }
     }
     # 前回までの退避ファイル（使用中でなくなったもの）を片付ける
     Get-ChildItem -LiteralPath $InstallDir -Filter '*.old' -ErrorAction SilentlyContinue |
@@ -342,10 +374,37 @@ function Install-Privileged([string]$SourceDir) {
 
     Grant-AppContainerRead $InstallDir
 
+    # 登録する DLL は CLSID あたり 1 つ（後から登録したものが有効）。ARM64 では ARM64X 版があればそれを使う
+    # （ARM64 と x64 エミュレーションのアプリのどちらにも読み込める）。登録に失敗したら通常の ARM64 版へ戻す
     $dll = Join-Path $InstallDir $DllName
-    $process = Start-Process -FilePath (Get-Regsvr32) -ArgumentList @('/s', ('"{0}"' -f $dll)) -Wait -PassThru
-    if ($process.ExitCode -ne 0) {
-        throw "regsvr32 による登録に失敗しました（終了コード: $($process.ExitCode)）"
+    $arm64x = Join-Path $InstallDir $Arm64xDllName
+    $registered = $false
+    if ((Get-PayloadArchitecture $SourceDir) -eq 'aarch64' -and (Test-Path -LiteralPath $arm64x)) {
+        $exitCode = Invoke-Regsvr32 (Get-Regsvr32) @('/s') $arm64x
+        if ($exitCode -eq 0) {
+            $registered = $true
+            Say "ARM64X 版 DLL を登録しました: $Arm64xDllName"
+        } else {
+            Say "警告: ARM64X 版 DLL の登録に失敗しました（終了コード: $exitCode）。通常の ARM64 版を登録します"
+        }
+    }
+    if (-not $registered) {
+        $exitCode = Invoke-Regsvr32 (Get-Regsvr32) @('/s') $dll
+        if ($exitCode -ne 0) {
+            throw "regsvr32 による登録に失敗しました（終了コード: $exitCode）"
+        }
+    }
+    # 32bit（WoW64）のアプリ用。失敗しても 64bit 側の登録は有効なので、警告にとどめる
+    $x86 = Join-Path $InstallDir $X86DllName
+    if (Test-Path -LiteralPath $x86) {
+        $regsvrX86 = Get-Regsvr32X86
+        if (-not $regsvrX86) {
+            Say 'SysWOW64 の regsvr32 が見つからないため、32bit 版の登録を飛ばします'
+        } else {
+            $exitCode = Invoke-Regsvr32 $regsvrX86 @('/s') $x86
+            if ($exitCode -ne 0) { Say "警告: 32bit 版 DLL の登録に失敗しました（終了コード: $exitCode）。32bit のアプリでは Nagi を使えません" }
+            else { Say "32bit 版 DLL を登録しました: $X86DllName" }
+        }
     }
 
     $version = (Get-Content -LiteralPath (Join-Path $InstallDir 'VERSION') -TotalCount 1).Trim()

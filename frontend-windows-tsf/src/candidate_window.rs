@@ -28,12 +28,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetWindowLongPtrW,
-    HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CS_DROPSHADOW, CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, HTTRANSPARENT,
+    HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -154,7 +153,7 @@ impl CandidateWindow {
         };
         let cell: Box<PaintCell> = Box::new(RefCell::new(None));
         let ptr = into_user_data(cell);
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr) };
+        unsafe { win::set_window_long_ptr(hwnd, GWLP_USERDATA, ptr) };
         self.paint.set(ptr);
         self.hwnd.set(hwnd);
         self.shadow_class.set(shadow);
@@ -361,15 +360,15 @@ fn rounded_frame(hdc: HDC, r: &RECT, c: Rgb, thickness: i32, corner: i32) {
 /// （レイヤードにするとクラスの影が付かないため、不透明のときは外す）
 fn apply_alpha(hwnd: HWND, alpha: u8) {
     unsafe {
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ex = win::get_window_long_ptr(hwnd, GWL_EXSTYLE);
         let layered = (ex as u32) & WS_EX_LAYERED.0 != 0;
         if alpha < 255 {
             if !layered {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+                win::set_window_long_ptr(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
             }
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
         } else if layered {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            win::set_window_long_ptr(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
         }
     }
 }
@@ -384,7 +383,7 @@ fn draw(hwnd: HWND) {
     if hdc.is_invalid() {
         return;
     }
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
     if let Some(cell) = unsafe { user_data_ref::<PaintCell>(ptr) }
         && let Some(paint) = cell.borrow().as_ref()
     {
@@ -494,9 +493,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_NCDESTROY => {
-            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
             unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                win::set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 drop_user_data::<PaintCell>(ptr);
                 win::default_proc(hwnd, msg, wparam, lparam)
             }

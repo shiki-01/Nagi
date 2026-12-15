@@ -75,6 +75,8 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "getdata"; Description: "辞書とモデルをダウンロードする（約 150MB・推奨。後からでも取得できます）"; GroupDescription: "追加の作業:"
 
 [Files]
+; 32bit 版（nagi_windows_tsf_x86.dll）・ARM64X 版（nagi_windows_tsf_arm64x.dll）が zip に入っていれば、`*` でそのまま展開され、
+; install.ps1 が SysWOW64 の regsvr32 などで登録する（この .iss に個別の指定は要らない）
 ; 配置はここでは行わない。install.ps1 が読めるよう、zip の中身を一時フォルダ（終了時に自動で消える）へ展開するだけ
 #ifdef SrcArm64
 Source: "{#SrcArm64}\*"; DestDir: "{tmp}\payload"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: IsArm64

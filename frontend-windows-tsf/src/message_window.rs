@@ -18,10 +18,9 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_POWER_SAVING_STATUS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-    HWND_MESSAGE, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE,
-    PostMessageW, SetTimer, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY,
-    WM_POWERBROADCAST, WM_TIMER,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DestroyWindow, GWLP_USERDATA, HWND_MESSAGE,
+    KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
+    SetTimer, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_NCDESTROY, WM_POWERBROADCAST, WM_TIMER,
 };
 use windows::core::PCWSTR;
 
@@ -90,7 +89,7 @@ impl MessageWindow {
             CLASS.release();
             return None;
         };
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, into_user_data(Box::new(handler))) };
+        unsafe { win::set_window_long_ptr(hwnd, GWLP_USERDATA, into_user_data(Box::new(handler))) };
         unsafe { SetTimer(Some(hwnd), TIMER_ID, TICK_INTERVAL_MS, None) };
 
         let mut notifications = Vec::new();
@@ -146,7 +145,7 @@ impl Drop for MessageWindow {
 }
 
 fn dispatch(hwnd: HWND, event: MessageEvent) {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
     if let Some(handler) = unsafe { user_data_ref::<Handler>(ptr) } {
         // パニックをウィンドウプロシージャ（FFI 境界）から出さない
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(event)));
@@ -180,9 +179,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(1)
         }
         WM_NCDESTROY => {
-            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+            let ptr = unsafe { win::get_window_long_ptr(hwnd, GWLP_USERDATA) };
             unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                win::set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
                 drop_user_data::<Handler>(ptr);
                 win::default_proc(hwnd, msg, wparam, lparam)
             }

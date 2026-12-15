@@ -40,6 +40,9 @@ name: windows-release
 #   サイトの更新確認・インストールコマンドには出ない。実機で確認できたら -f prerelease=false で公開する。
 #   公開せずビルドだけ試すときは -f publish=false（成果物は Actions の artifact に残る）。
 #   x64 だけにするときは -f arm64=false。
+#   32bit（WoW64）ホスト用の TSF DLL（nagi_windows_tsf_x86.dll。i686-pc-windows-msvc）は既定で両 zip に同梱する
+#   （imserver / nagi-settings は 64bit 版を共用。外すときは -f x86_host=false）。ARM64 の zip への ARM64X 同梱は
+#   -f arm64x=true で ARM64EC DLL のビルドまで行う（ハイブリッドの結合は未実装。ビルドの確認用）。
 
 on:
   workflow_dispatch:
@@ -48,6 +51,14 @@ on:
         description: "imserver を LLM（llama.cpp）有効でビルドする"
         type: boolean
         default: true
+      x86_host:
+        description: "32bit（WoW64）ホスト用の TSF DLL（nagi_windows_tsf_x86.dll）も同梱する（i686-pc-windows-msvc。32bit 版 Office 等で使える）"
+        type: boolean
+        default: true
+      arm64x:
+        description: "ARM64 のみ・実験: ARM64EC（x64 エミュレーション用）の TSF DLL もビルドして動作を確かめる（ARM64X ハイブリッドの結合は未実装のため同梱はしない）"
+        type: boolean
+        default: false
       arm64:
         description: "ARM64 版もビルドして同じリリースに載せる（windows-11-arm ランナーが使えないときは false）"
         type: boolean
@@ -162,7 +173,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: windows-release-${{ matrix.arch }}-${{ inputs.llama }}
+          key: windows-release-${{ matrix.arch }}-${{ inputs.llama }}-${{ inputs.x86_host }}-${{ inputs.arm64x }}
 
       # windows-latest は x64 の LLVM、windows-11-arm は ARM64 の LLVM が入っている前提。
       # ビルドスクリプト（bindgen）はランナーと同じアーキテクチャの libclang.dll を読むので、PE の Machine を確かめる
@@ -188,6 +199,38 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --target "$TARGET" -p nagi-windows-tsf
+
+      # 32bit（WoW64）ホスト用の TSF DLL。32bit のアプリは 64bit の DLL を読めないため別に作る（imserver・設定画面は
+      # 64bit 版を共用するので、ビルドするのは TSF の DLL だけ）。x64 は MSVC の x86 ライブラリが必ずあるので失敗したら止める。
+      # ARM64 ランナーは x86 のツールチェーンが入っていないことがあるため、失敗してもリリースは止めず警告にとどめる
+      - name: 32bit ホスト用 TSF DLL（i686）をビルド（CRT 静的リンク）
+        id: x86
+        if: inputs.x86_host
+        continue-on-error: ${{ matrix.arch == 'aarch64' }}
+        working-directory: core
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          rustup target add i686-pc-windows-msvc
+          cargo build --release --target i686-pc-windows-msvc -p nagi-windows-tsf
+      - name: 32bit 版をビルドできなかった（ARM64 のみ・警告）
+        if: inputs.x86_host && steps.x86.outcome == 'failure'
+        run: echo "::warning::i686 の TSF DLL をビルドできなかったため、この zip（${{ matrix.arch }}）には nagi_windows_tsf_x86.dll を入れません"
+
+      # 実験（ARM64 のみ）: x64 エミュレーションのアプリ向けの ARM64EC DLL がビルドできるかを確かめる。
+      # ARM64X ハイブリッド（ARM64 と ARM64EC を 1 つの PE に結合）は未実装なので、zip には入れない。
+      # 結合できたら nagi_windows_tsf_arm64x.dll として bin/aarch64/ に置けば bundle が同梱し、install.ps1 が登録する
+      - name: ARM64EC の TSF DLL をビルド（実験・失敗しても続行）
+        if: inputs.arm64x && matrix.arch == 'aarch64'
+        continue-on-error: true
+        working-directory: core
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          rustup target add arm64ec-pc-windows-msvc
+          cargo build --release --target arm64ec-pc-windows-msvc -p nagi-windows-tsf
+          ls -l target/arm64ec-pc-windows-msvc/release/nagi_windows_tsf.dll
+          echo "::warning::ARM64EC の DLL をビルドしました。ARM64X ハイブリッドの結合は未実装のため zip には入れません"
 
       # imserver は llama.cpp（C++）を含むため CRT は既定（動的）のまま。Visual C++ 再頒布可能パッケージを前提にする
       # （install.ps1 が確認して警告を出す。ARM64 は vc_redist.arm64.exe）。静的リンクは llama-cpp-sys-2 の
@@ -255,6 +298,11 @@ jobs:
           for f in nagi_windows_tsf.dll imserver.exe nagi-settings.exe; do
             cp "core/target/$TARGET/release/$f" "bin/${{ matrix.arch }}/$f"
           done
+          # 32bit ホスト用の DLL（ビルドできたときだけ。無ければ従来どおりの中身）
+          x86="core/target/i686-pc-windows-msvc/release/nagi_windows_tsf.dll"
+          if [ "${{ inputs.x86_host }}" = "true" ] && [ -f "$x86" ]; then
+            cp "$x86" "bin/${{ matrix.arch }}/nagi_windows_tsf_x86.dll"
+          fi
           ls -l "bin/${{ matrix.arch }}"
 
       - uses: actions/upload-artifact@v4
@@ -370,6 +418,13 @@ jobs:
             $sig = Get-AuthenticodeSignature -LiteralPath $p
             Write-Host "$p : $($sig.Status) $($sig.SignerCertificate.Subject)"
             if (-not $sig.SignerCertificate) { throw "$p に署名がありません" }
+          }
+          # 任意の追加 DLL（32bit 版）は入っているときだけ確認する
+          $x86 = "bin/${{ matrix.arch }}/nagi_windows_tsf_x86.dll"
+          if (Test-Path -LiteralPath $x86) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $x86
+            Write-Host "$x86 : $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate) { throw "$x86 に署名がありません" }
           }
 
       # 旧方式（自前の .pfx）。SignPath で署名したときは使わない（二重署名を避ける）
