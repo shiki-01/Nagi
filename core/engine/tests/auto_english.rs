@@ -595,3 +595,106 @@ fn spelling_suggestions_are_off_with_auto_english_off() {
     let items = try_candidates_after_space(&mut e, "typscript").unwrap_or_default();
     assert!(!items.iter().any(|i| i == "typescript"), "{items:?}");
 }
+
+#[test]
+fn set_context_secure_input_change_updates_stage3_preview() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SecureSensitive {
+        inner: MockBackend,
+        secure: AtomicBool,
+    }
+
+    impl ConversionBackend for SecureSensitive {
+        fn name(&self) -> &str {
+            "secure-sensitive"
+        }
+        fn convert_sentence(&self, reading: &str, left: &str) -> Vec<BackendSegment> {
+            self.inner.convert_sentence(reading, left)
+        }
+        fn segment_candidates(
+            &self,
+            reading: &str,
+            left: &str,
+            limit: usize,
+        ) -> Vec<BackendCandidate> {
+            self.inner.segment_candidates(reading, left, limit)
+        }
+        fn set_session_context(&self, ctx: &CommitContext<'_>) {
+            self.secure.store(ctx.secure_input, Ordering::Relaxed);
+        }
+        fn english_level(&self, _raw: &str, _reading: &str) -> nagi_english::Level {
+            if self.secure.load(Ordering::Relaxed) {
+                nagi_english::Level::Mid
+            } else {
+                nagi_english::Level::High
+            }
+        }
+    }
+
+    let reading = reading_of("typescript");
+    let mut e = Engine::new(
+        Arc::new(SecureSensitive {
+            inner: MockBackend::new(),
+            secure: AtomicBool::new(false),
+        }),
+        EngineConfig {
+            auto_english: AutoEnglishMode::Aggressive,
+            ..EngineConfig::default()
+        },
+    );
+
+    let r = type_keys(&mut e, "typescript");
+    assert_eq!(r.preedit.as_ref().unwrap().text, "typescript");
+
+    let cleared = e
+        .set_context(
+            "s",
+            &SetContextParams {
+                session_id: "s".into(),
+                app_id: None,
+                surrounding_text: None,
+                secure_input: Some(true),
+            },
+        )
+        .expect("secure_input が変わったら preedit 差分を返す");
+    assert_eq!(cleared.preedit.unwrap().text, reading);
+
+    let restored = e
+        .set_context(
+            "s",
+            &SetContextParams {
+                session_id: "s".into(),
+                app_id: None,
+                surrounding_text: None,
+                secure_input: Some(false),
+            },
+        )
+        .expect("secure_input 解除でも preedit 差分を返す");
+    assert_eq!(restored.preedit.unwrap().text, "typescript");
+}
+
+#[test]
+fn to_katakana_and_to_hankaku_kana_from_stage3_stay_hiragana_after_esc() {
+    let reading = reading_of("typescript");
+    for key in ["F7", "F8"] {
+        let mut e = engine(
+            Some(nagi_english::Level::High),
+            AutoEnglishMode::Aggressive,
+            InitialView::Segment,
+            &reading,
+        );
+        let r = type_keys(&mut e, "typescript");
+        assert_eq!(r.preedit.as_ref().unwrap().text, "typescript");
+
+        let converted = e.process_key("s", &parse_key(key).unwrap());
+        assert_ne!(converted.preedit.as_ref().unwrap().text, "typescript");
+
+        let back = e.process_key("s", &parse_key("Escape").unwrap());
+        assert_eq!(
+            back.preedit.as_ref().unwrap().text,
+            reading,
+            "{key} 後に Esc で戻ったら英語プレビューへ再突入しない"
+        );
+    }
+}

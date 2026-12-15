@@ -2728,6 +2728,7 @@ impl Engine {
         let mut sess = self.take_session(session_id);
         let old_left = sess.left_context.clone();
         let old_app = sess.app_id.clone();
+        let was_secure = sess.effective_secure_input();
         if let Some(app) = &ctx.app_id
             && sess.app_id.as_ref() != Some(app)
         {
@@ -2783,15 +2784,18 @@ impl Engine {
         self.announce_session(&sess);
         let mut result = None;
         let app_changed = sess.app_id != old_app;
-        if (sess.left_context != old_left || app_changed) && matches!(sess.state, State::Composing)
+        let secure_changed = sess.effective_secure_input() != was_secure;
+        if (sess.left_context != old_left || app_changed || secure_changed)
+            && matches!(sess.state, State::Composing)
         {
             let mut invalidated = sess.composing_cands.take().is_some();
             if invalidated {
                 sess.suggest_selected = None;
             }
-            if app_changed
-                && self.effective_auto_english(&sess)
-                    != self.effective_auto_english_for(old_app.as_deref())
+            if secure_changed
+                || (app_changed
+                    && self.effective_auto_english(&sess)
+                        != self.effective_auto_english_for(old_app.as_deref()))
             {
                 invalidated = true;
             }
@@ -3241,7 +3245,12 @@ impl Engine {
             Action::StartConvert | Action::NextCand => self.start_converting(sess, Start::Convert),
             Action::Predict => self.predict(sess),
             Action::SuggestNext | Action::SuggestPrev => self.select_suggest(sess, action),
-            Action::ToKatakana => self.start_converting(sess, Start::Katakana),
+            Action::ToKatakana => {
+                if self.composing_auto_english(sess).is_some() {
+                    sess.english_suppressed = true;
+                }
+                self.start_converting(sess, Start::Katakana);
+            }
             Action::ToHiragana => {
                 if let Some((raw, _)) = self.composing_auto_english(sess) {
                     self.observe_auto_english(sess, &raw, false);
@@ -3251,7 +3260,12 @@ impl Engine {
                     self.start_converting(sess, Start::Hiragana);
                 }
             }
-            Action::ToHankakuKana => self.start_converting(sess, Start::HankakuKana),
+            Action::ToHankakuKana => {
+                if self.composing_auto_english(sess).is_some() {
+                    sess.english_suppressed = true;
+                }
+                self.start_converting(sess, Start::HankakuKana);
+            }
             Action::ToZenkakuAlnum => self.start_converting(sess, Start::ZenkakuAlnum),
             Action::ToHankakuAlnum => self.start_converting(sess, Start::HankakuAlnum),
             // 入力中に見えている表記（ひらがな、カタカナ系のモードならそのカナ）の次の形にする
