@@ -20,6 +20,9 @@ final class NagiInputController: IMKInputController {
     private var coreMode: InputMode?
     /// 次にマークテキストを置くときに置き換える範囲（再変換の対象として選ばれていたテキスト）
     private var pendingReplacement: NSRange?
+    /// 確定後の見直し（`retro_review`）の提示状態と、期限切れで閉じるためのタイマー
+    private var retro = RetroReviewState()
+    private var retroTimer: Task<Void, Never>?
 
     private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
     /// コアへ送る直前テキストの長さ（UTF-16。コアは末尾 40 文字だけを文脈に使う）
@@ -120,6 +123,7 @@ final class NagiInputController: IMKInputController {
             }
         }
         hideCandidates()
+        dismissRetroReview()
         super.deactivateServer(sender)
     }
 
@@ -146,7 +150,7 @@ final class NagiInputController: IMKInputController {
         if let c = sender as? IMKTextInput { textClient = c }
         guard let identifier = value as? String, let mode = context?.mode(forIdentifier: identifier)
         else { return }
-        requestMode(mode)
+        requestOSSelectedMode(mode)
     }
 
     /// エンジンの起動・再起動後: コアのセッションは初期モードに戻るため、使用中なら OS のモードに合わせ直す
@@ -191,14 +195,39 @@ final class NagiInputController: IMKInputController {
             ("設定ファイルを再読み込み", #selector(reloadConfig(_:))),
             ("学習データを削除…", #selector(clearLearning(_:))),
             ("辞書とモデルをダウンロード…", #selector(installData(_:))),
+            ("スタイル変換の設定…", #selector(openSettings(_:))),
             ("アップデートを確認…", #selector(checkForUpdates(_:))),
         ]
+        menu.addItem(inputModeMenuItem())
+        menu.addItem(.separator())
         for (title, action) in entries {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             menu.addItem(item)
         }
         return menu
+    }
+
+    /// 「入力モード」サブメニュー。OS の入力ソースは日本語 / 英数の 2 つだが、カタカナ等もここから選べる
+    private func inputModeMenuItem() -> NSMenuItem {
+        let sub = NSMenu(title: "入力モード")
+        for mode in InputModeMapping.menuModes {
+            let item = NSMenuItem(
+                title: InputModeMapping.displayName(mode), action: #selector(selectInputMode(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == currentMode ? .on : .off
+            sub.addItem(item)
+        }
+        let parent = NSMenuItem(title: "入力モード: \(InputModeMapping.displayName(currentMode))", action: nil, keyEquivalent: "")
+        parent.submenu = sub
+        return parent
+    }
+
+    @objc func selectInputMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = InputMode(rawValue: raw) else { return }
+        requestMode(mode)
     }
 
     @objc func openSettings(_ sender: Any?) {
@@ -266,6 +295,8 @@ final class NagiInputController: IMKInputController {
         applied.applied(sync: result.revision)
         if let n = result.delete_before, n > 0 { deleteBeforeCaret(Int(n)) }
         let committed = result.commit.map { !$0.isEmpty } ?? false
+        // 確定取消で直前の確定が消えるので、その見直し候補は無効になる
+        if (result.delete_before ?? 0) > 0 { dismissRetroReview() }
         if let commit = result.commit, committed {
             textClient?.insertText(commit, replacementRange: Self.notFound)
             hasMarked = false  // 確定でマークテキストは置き換わる
@@ -385,6 +416,60 @@ final class NagiInputController: IMKInputController {
         return [.underlineStyle: underline.rawValue]
     }
 
+    // MARK: 確定後の見直し（`retro_review`）
+
+    /// `retro_review` 通知。「もしかして: <修正案>」を出し、クリックで直前の確定文字列を置き換える
+    func applyRetroReview(_ params: RetroReviewParams) {
+        guard isActive else { return }
+        retro.show(params, now: Date())
+        guard let context, let prompt = retro.prompt(now: Date()) else {
+            dismissRetroReview()
+            return
+        }
+        var rect = NSRect.zero
+        _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        context.retroOwner = sessionId
+        context.retroPanel.show(text: prompt, near: rect) { [weak self] in self?.acceptRetroReview() }
+        retroTimer?.cancel()
+        retroTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(RetroReviewState.lifetime * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.dismissRetroReview()
+        }
+    }
+
+    private func acceptRetroReview() {
+        guard let context, let index = retro.acceptIndex(now: Date()) else { return }
+        dismissRetroReview()
+        let supervisor = context.supervisor
+        let id = sessionId
+        Task { @MainActor [weak self] in
+            guard let result = try? await supervisor.acceptRetroReview(sessionId: id, index: index),
+                let r = RetroReviewState.replacement(from: result)
+            else { return }
+            self?.replaceBeforeCaret(r.length, with: r.text)
+        }
+    }
+
+    /// 直前に確定した文字列を置き換える。次の入力がもう始まっている（マークテキストがある）ときは
+    /// マークテキストの手前から数える
+    private func replaceBeforeCaret(_ length: Int, with text: String) {
+        guard let client = textClient else { return }
+        let anchor = hasMarked ? client.markedRange() : client.selectedRange()
+        guard anchor.location != NSNotFound, anchor.location >= length else { return }
+        client.insertText(
+            text, replacementRange: NSRange(location: anchor.location - length, length: length))
+    }
+
+    private func dismissRetroReview() {
+        retro.clear()
+        retroTimer?.cancel()
+        retroTimer = nil
+        guard let context, context.retroOwner == sessionId else { return }
+        context.retroOwner = nil
+        context.retroPanel.hide()
+    }
+
     /// 確定取消: 直前に挿入した確定文字列を UTF-16 単位で削除する
     private func deleteBeforeCaret(_ length: Int) {
         guard let client = textClient else { return }
@@ -402,7 +487,14 @@ final class NagiInputController: IMKInputController {
         guard let identifier = InputSourceRegistrar.currentInputSourceID(),
             let mode = context?.mode(forIdentifier: identifier)
         else { return }
-        requestMode(mode)
+        requestOSSelectedMode(mode)
+    }
+
+    /// OS 側で選ばれたモード（日本語 / 英数）をコアへ反映する。コアが同じ系統の別モード
+    /// （カタカナ等）なら、そのまま維持する
+    private func requestOSSelectedMode(_ mode: InputMode) {
+        guard let target = InputModeMapping.modeToRequest(osSelected: mode, current: currentMode) else { return }
+        requestMode(target)
     }
 
     /// コアのモードを切り替える。同じモードなら送らない（SetMode は入力中の文字列を確定するため）
@@ -419,7 +511,8 @@ final class NagiInputController: IMKInputController {
 
     /// コアのモードを OS の入力モード（メニューバーの表示）へ反映する
     private func syncMode(_ mode: InputMode) {
-        guard let identifier = context?.modeIdentifiers[mode] else { return }
+        // OS の入力ソースは日本語 / 英数の 2 系統。カタカナ等は所属する系統の表示に寄せる
+        guard let identifier = context?.modeIdentifiers[InputModeMapping.osFamily(of: mode)] else { return }
         textClient?.selectMode(identifier)
     }
 
@@ -460,7 +553,7 @@ final class NagiInputController: IMKInputController {
     private func updateReadingHint() {
         guard let context, context.showReadingHint, lastCandidates == nil,
             let preedit = context.store.preedit(for: sessionId), !preedit.text.isEmpty,
-            let text = ReadingHint.text(for: preedit)
+            let ruby = ReadingHint.ruby(for: preedit)
         else {
             hideReadingHint()
             return
@@ -468,7 +561,7 @@ final class NagiInputController: IMKInputController {
         var rect = NSRect.zero
         _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
         context.hintOwner = sessionId
-        context.hintPanel.show(text: text, near: rect)
+        context.hintPanel.show(ruby: ruby, near: rect)
     }
 
     /// 読みヒントは入力欄ごとに 1 つだけ出すので、自分が出したものだけを閉じる（候補パネルと同じ扱い）

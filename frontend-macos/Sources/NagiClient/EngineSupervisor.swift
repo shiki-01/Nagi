@@ -47,6 +47,8 @@ public enum EngineEvent {
     case updateCandidates(UpdateCandidatesParams)
     /// `notify`（設定エラー・警告等）
     case notify(NotifyParams)
+    /// 非同期通知 `retro_review`（直前に確定した文節の修正候補。古い revision は破棄済み）
+    case retroReview(RetroReviewParams)
     /// 起動または初期化に失敗した（再起動は自動で予約される）
     case launchFailed(Error)
 }
@@ -228,7 +230,10 @@ public final class EngineSupervisor: @unchecked Sendable {
                 params: InitializeParams(
                     protocol_version: nagiProtocolVersion, client_name: configuration.clientName,
                     client_version: configuration.clientVersion, os: configuration.os,
-                    capabilities: nil),
+                    // カタカナ・半角カナ・全角英数・半角英数のモードを解釈できることを申告する
+                    capabilities: ClientCapabilities(
+                        input_method: nil, environment: nil, partial_suggestions: nil,
+                        extended_input_modes: true)),
                 timeout: configuration.initializeTimeout)
         } catch {
             rpc.close()
@@ -328,6 +333,11 @@ public final class EngineSupervisor: @unchecked Sendable {
         case RpcMethod.notify:
             guard let p = try? decoder.decode(NotifyParams.self, from: params) else { return }
             onEvent?(.notify(p))
+        case RpcMethod.retroReview:
+            guard let p = try? decoder.decode(RetroReviewParams.self, from: params),
+                gate.accept(sessionId: p.session_id, revision: p.revision)
+            else { return }
+            onEvent?(.retroReview(p))
         default:
             break
         }
@@ -549,6 +559,38 @@ public final class EngineSupervisor: @unchecked Sendable {
 
     public func listBackups() async throws -> ListBackupsResult {
         try await connectedClient().request(RpcMethod.listBackups, params: EmptyParams())
+    }
+
+    /// `retro_review` の修正候補 `index` を採用する。応答の `text` が空なら何もしない
+    public func acceptRetroReview(sessionId: String, index: UInt32) async throws
+        -> AcceptRetroReviewResult
+    {
+        try await connectedClient().request(
+            RpcMethod.acceptRetroReview,
+            params: AcceptRetroReviewParams(session_id: sessionId, index: index))
+    }
+
+    /// 読み込んだバックアップの検証と現在との差分の要約（何も書かない）
+    public func previewBackup(_ backup: BackupFile) async throws -> PreviewBackupResult {
+        try await connectedClient().request(
+            RpcMethod.previewBackup, params: PreviewBackupParams(backup: backup),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// 適用する。直前にコアが自動バックアップを作り、全か無かで書き込んでホットリロードする
+    public func applyBackup(_ backup: BackupFile, apply: [BackupItem]) async throws
+        -> ApplyBackupResult
+    {
+        try await connectedClient().request(
+            RpcMethod.applyBackup, params: ApplyBackupParams(backup: backup, apply: apply),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// 自動バックアップから復元する（`name` を省略すると最新）
+    public func restoreBackup(name: String? = nil) async throws -> ApplyBackupResult {
+        try await connectedClient().request(
+            RpcMethod.restoreBackup, params: RestoreBackupParams(name: name),
+            timeout: configuration.initializeTimeout)
     }
 
     public func ping() async throws {

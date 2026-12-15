@@ -64,4 +64,9 @@ final class UpdateSupportTests: XCTestCase {
             StatusMessages.toast(for: .notify(n)),
             "新しいバージョン 0.2.0 が利用可能です。入力メニューの「アップデートを確認…」から更新できます")
     }
+
+    func testStyleErrorNoticeIsShownEvenAsInfo() {
+        let n = NotifyParams(level: .warning, message: "モデルが見つかりません", code: "style_error")
+        XCTAssertEqual(StatusMessages.toast(for: .notify(n)), "スタイル変換に失敗しました: モデルが見つかりません")
+    }
 }

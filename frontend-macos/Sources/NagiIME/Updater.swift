@@ -124,20 +124,25 @@ enum Updater {
 }
 
 extension NagiIMEContext {
-    /// 入力メニューの「アップデートを確認…」
+    /// 入力メニューの「アップデートを確認…」と設定画面の「アップデートを確認」。
+    /// 結果（最新版・更新あり・失敗）は戻り値で返し、メニューからはトーストでも知らせる
     @MainActor
-    func checkForUpdates() async {
+    @discardableResult
+    func checkForUpdates(announce: Bool = true) async -> UpdateCheckStatus {
         let manifest: UpdateManifest?
         do {
             manifest = try await Updater.check()
         } catch {
-            toast.show("アップデートを確認できませんでした")
-            return
+            let status = UpdateCheckStatus.failed("アップデートを確認できませんでした")
+            if announce, let m = status.message { toast.show(m) }
+            return status
         }
         guard let manifest else {
-            toast.show("最新版です（\(Updater.currentVersion)）")
-            return
+            let status = UpdateCheckStatus.upToDate(current: Updater.currentVersion)
+            if announce, let m = status.message { toast.show(m) }
+            return status
         }
+        let found = UpdateCheckStatus.available(version: manifest.version, current: Updater.currentVersion)
         let alert = NSAlert()
         alert.messageText = "Nagi \(manifest.version) があります"
         alert.informativeText = "現在のバージョンは \(Updater.currentVersion) です。更新すると Nagi を再起動します。"
@@ -150,21 +155,22 @@ extension NagiIMEContext {
             break
         case .alertThirdButtonReturn:
             if let s = manifest.notes_url, let url = URL(string: s) { NSWorkspace.shared.open(url) }
-            return
+            return found
         default:
-            return
+            return found
         }
         toast.show("Nagi \(manifest.version) をダウンロードしています")
         do {
             try await Updater.install(manifest)
         } catch let failure as Updater.Failure {
             toast.show(failure.text)
-            return
+            return .failed(failure.text)
         } catch {
             toast.show("更新できませんでした")
-            return
+            return .failed("更新できませんでした")
         }
         await restartForUpdate()
+        return found
     }
 
     /// 更新後の再起動: 入力中の文字列を確定し、エンジンを止めて（学習を保存）終了する。

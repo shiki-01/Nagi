@@ -19,6 +19,31 @@ public enum ReadingHint {
         return readings.joined(separator: separator)
     }
 
+    /// ルビ風の整形結果。`text` は「今日（きょう）｜天気（てんき）」の形で、注目文節の範囲を UTF-16 で持つ
+    public struct Ruby: Equatable {
+        public let text: String
+        /// 注目文節（変換中）の範囲。注目が無い・読みを出さない文節なら nil
+        public let focus: NSRange?
+    }
+
+    /// 変換された文節ごとに「表記（読み）」を並べる。どの語がどの読みかが対応して見える。
+    /// 対象の文節は `text(for:)` と同じ（かなのまま・英数字・部分確定などは含めない）
+    public static func ruby(for preedit: PreeditView) -> Ruby? {
+        var out = ""
+        var focus: NSRange?
+        var first = true
+        for (index, seg) in preedit.segments.enumerated() where seg.kind == .japanese && seg.surface != seg.reading {
+            if !first { out += separator }
+            first = false
+            let part = "\(seg.surface)（\(seg.reading)）"
+            if let f = preedit.focus, Int(f) == index {
+                focus = NSRange(location: (out as NSString).length, length: (part as NSString).length)
+            }
+            out += part
+        }
+        return first ? nil : Ruby(text: out, focus: focus)
+    }
+
     /// 設定スナップショットから `input.show_reading` を読む。項目が無い・値が取れなければ false（既定）
     public static func isEnabled(in snapshot: SettingsSnapshot) -> Bool {
         guard let item = snapshot.items.first(where: { $0.key == settingKey }),

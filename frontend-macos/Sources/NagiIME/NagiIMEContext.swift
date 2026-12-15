@@ -19,6 +19,9 @@ public final class NagiIMEContext {
     var hintOwner: String?
     /// 読みヒントを出すか（設定 `input.show_reading`。`refreshDisplaySettings` で読み直す）
     var showReadingHint = false
+    /// 確定後の見直し（`retro_review`）の「もしかして」パネルと、それを今出している入力欄
+    let retroPanel = RetroReviewPanel()
+    var retroOwner: String?
     let toast = StatusToast()
     /// 同期要求の待ち上限（EngineSupervisor の要求タイムアウト 0.5s より少し長く）
     public var keyTimeout: TimeInterval = 0.6
@@ -51,7 +54,10 @@ public final class NagiIMEContext {
             if self.settingsWindow == nil {
                 self.settingsWindow = SettingsWindowController(
                     supervisor: self.supervisor,
-                    onChange: { [weak self] in self?.refreshDisplaySettings() })
+                    onChange: { [weak self] in self?.refreshDisplaySettings() },
+                    checkUpdates: { [weak self] in
+                        await self?.checkForUpdates(announce: false) ?? .failed("アップデートを確認できませんでした")
+                    })
             }
             self.settingsWindow?.show()
         }
@@ -96,6 +102,10 @@ public final class NagiIMEContext {
             hintOwner = nil
             hintPanel.hide()
         }
+        if retroOwner == sessionId {
+            retroOwner = nil
+            retroPanel.hide()
+        }
         controllers[sessionId] = nil
         store.remove(sessionId: sessionId)
     }
@@ -108,6 +118,8 @@ public final class NagiIMEContext {
             controllers[p.session_id]?.value?.applyAsyncPreedit(p.preedit, revision: p.revision)
         case .updateCandidates(let p):
             controllers[p.session_id]?.value?.applyAsyncCandidates(p.candidates, revision: p.revision)
+        case .retroReview(let p):
+            controllers[p.session_id]?.value?.applyRetroReview(p)
         case .restored(let sessionId, let result):
             controllers[sessionId]?.value?.apply(result)
         case .restoreFailed(let sessionId, _):

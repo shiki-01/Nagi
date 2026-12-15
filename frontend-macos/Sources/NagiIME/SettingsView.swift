@@ -131,16 +131,36 @@ final class SettingsModel: ObservableObject {
     }
 }
 
-/// 設定画面の本体。一般・キー割当・ユーザー辞書・学習と抑制語の 4 タブ。
+/// 設定画面の手動アップデート確認の状態
+@MainActor
+final class UpdateCheckModel: ObservableObject {
+    @Published private(set) var status = UpdateCheckStatus.idle
+    private let checkUpdates: @MainActor () async -> UpdateCheckStatus
+
+    init(check: @escaping @MainActor () async -> UpdateCheckStatus) { checkUpdates = check }
+
+    func check() {
+        guard !status.isChecking else { return }
+        status = .checking
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.status = await self.checkUpdates()
+        }
+    }
+}
+
+/// 設定画面の本体。一般・キー割当・ユーザー辞書・学習と抑制語・バックアップの 5 タブ。
 struct SettingsView: View {
     @ObservedObject var general: SettingsModel
     @ObservedObject var keymap: KeymapModel
     @ObservedObject var userDict: UserDictModel
     @ObservedObject var learning: LearningModel
+    @ObservedObject var backup: BackupModel
+    @ObservedObject var update: UpdateCheckModel
 
     var body: some View {
         TabView {
-            GeneralSettingsView(model: general)
+            GeneralSettingsView(model: general, update: update)
                 .tabItem { Label("一般", systemImage: "gearshape") }
             KeymapSettingsView(model: keymap)
                 .tabItem { Label("キー割当", systemImage: "keyboard") }
@@ -148,14 +168,17 @@ struct SettingsView: View {
                 .tabItem { Label("ユーザー辞書", systemImage: "character.book.closed") }
             LearningSettingsView(model: learning)
                 .tabItem { Label("学習と抑制語", systemImage: "brain") }
+            BackupSettingsView(model: backup)
+                .tabItem { Label("バックアップ", systemImage: "externaldrive") }
         }
-        .frame(minWidth: 620, minHeight: 480)
+        .frame(minWidth: 720, minHeight: 580)
     }
 }
 
 /// コアが返す記述子から汎用フォームを描く。項目ごとのコードは持たない。
 struct GeneralSettingsView: View {
     @ObservedObject var model: SettingsModel
+    @ObservedObject var update: UpdateCheckModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -185,8 +208,24 @@ struct GeneralSettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            updateFooter
         }
         .onAppear { model.refreshStatus() }
+    }
+
+    /// 手動のアップデート確認（入力メニューの「アップデートを確認…」と同じ処理）
+    private var updateFooter: some View {
+        HStack {
+            Text("バージョン \(Updater.currentVersion)").foregroundColor(.secondary)
+            if let message = update.status.message {
+                Text(message).foregroundColor(update.status.isFailure ? .red : .secondary)
+            }
+            Spacer()
+            Button("アップデートを確認") { update.check() }.disabled(update.status.isChecking)
+        }
+        .font(.caption)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private func banner(_ text: String, color: Color) -> some View {

@@ -11,6 +11,10 @@ public enum StatusMessages {
             if n.code == "update_available" {
                 return "\(n.message)。入力メニューの「アップデートを確認…」から更新できます"
             }
+            // スタイル変換の失敗（元の文字列はそのまま残っている）
+            if n.code == "style_error" {
+                return "スタイル変換に失敗しました: \(n.message)"
+            }
             // ほかの info は頻繁に来うるため出さない（ログのみ）
             return n.level == .info ? nil : n.message
         case .crashed(let attempt, _):
@@ -21,7 +25,7 @@ public enum StatusMessages {
             return "変換エンジンを起動できません。再試行しています"
         case .restoreFailed:
             return "変換エンジンの再起動で入力中の文字列を復元できなかったため、そのまま確定しました"
-        case .started, .restored, .updatePreedit, .updateCandidates:
+        case .started, .restored, .updatePreedit, .updateCandidates, .retroReview:
             return nil
         }
     }

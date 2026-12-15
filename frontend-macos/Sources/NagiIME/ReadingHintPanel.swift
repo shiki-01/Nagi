@@ -39,14 +39,21 @@ final class ReadingHintPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     /// `text` を `caret`（スクリーン座標のカーソル行矩形）の直下に出す
-    func show(text: String, near caret: NSRect) {
-        let textSize = (text as NSString).size(withAttributes: [.font: Self.font])
+    func show(ruby: ReadingHint.Ruby, near caret: NSRect) {
+        let text = ruby.text
+        let attributed = NSMutableAttributedString(
+            string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.secondaryLabelColor])
+        if let focus = ruby.focus, NSMaxRange(focus) <= attributed.length {
+            attributed.addAttributes(
+                [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.labelColor], range: focus)
+        }
+        let textSize = attributed.size()
         let textWidth = ceil(textSize.width)
         let textHeight = ceil(textSize.height)
         let size = NSSize(
             width: textWidth + Self.horizontalPadding * 2,
             height: textHeight + Self.verticalPadding * 2)
-        label.stringValue = text
+        label.attributedStringValue = attributed
         label.frame = NSRect(
             x: Self.horizontalPadding, y: Self.verticalPadding, width: textWidth, height: textHeight)
         setContentSize(size)

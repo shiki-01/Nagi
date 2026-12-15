@@ -66,11 +66,16 @@ public enum RpcMethod {
     public static let unsuppressCandidate = "unsuppress_candidate"
     public static let exportBackup = "export_backup"
     public static let listBackups = "list_backups"
+    public static let previewBackup = "preview_backup"
+    public static let applyBackup = "apply_backup"
+    public static let restoreBackup = "restore_backup"
     public static let ping = "ping"
     public static let shutdown = "shutdown"
     public static let updatePreedit = "update_preedit"
     public static let updateCandidates = "update_candidates"
     public static let notify = "notify"
+    public static let retroReview = "retro_review"
+    public static let acceptRetroReview = "accept_retro_review"
 }
 
 /// プロトコルバージョン（core/protocol の `PROTOCOL_VERSION`）
