@@ -87,6 +87,9 @@ internal interface KeyboardListener {
     /** 変換キー（`convert`）。入力中の文字の変換を始める */
     fun onConvert()
 
+    /** 確定直後の次語候補を破棄する（候補バー右端の ×）。コアへ `cancel` を送り、候補バーを閉じる */
+    fun onDismissNextWords()
+
     /** キーボードを閉じる（`dismiss`） */
     fun onDismiss()
 
@@ -234,6 +237,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
     private lateinit var toolbarScroll: HorizontalScrollView
     private lateinit var reconvertBtn: TextView
     private lateinit var expandBtn: TextView
+    private lateinit var nextWordDismissBtn: TextView
     private lateinit var pinnedBtn: TextView
     private lateinit var keyArea: LinearLayout
     private lateinit var popup: FlickPopupView
@@ -454,6 +458,10 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         candRow.addView(reconvertBtn, lp(WRAP, MATCH))
         candRow.addView(expandBtn, lp(dp(40), MATCH))
         candRow.addView(layoutBtn, lp(dp(40), MATCH))
+        // 次語候補の破棄（×）。候補バーの一番右。次語候補を出しているときだけ見せる
+        nextWordDismissBtn = barButton("×", "次語候補を閉じる") { listener.onDismissNextWords() }
+        nextWordDismissBtn.visibility = View.GONE
+        candRow.addView(nextWordDismissBtn, lp(dp(40), MATCH))
         root.addView(candRow, lp(MATCH, dp(44)))
 
         // 文節・範囲操作ツールバー（変換中だけ）
@@ -1607,6 +1615,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         val english = bar.kind == CandidateKind.ENGLISH
         expandBtn.visibility = if (candItems.size > 1 && !nextWord && !english) View.VISIBLE else View.GONE
         expandBtn.contentDescription = if (gridPanel != null) "全候補を閉じる" else "全候補を開く"
+        nextWordDismissBtn.visibility = if (nextWord && candItems.isNotEmpty()) View.VISIBLE else View.GONE
         renderToolbar()
     }
 

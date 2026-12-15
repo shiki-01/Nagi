@@ -1244,6 +1244,12 @@ private struct CandidateBar: View {
                 if !model.candidates.isEmpty && !model.isNextWordCandidates && !model.isEnglishSuggestions {
                     ExpandToggle(expanded: model.isExpanded) { model.isExpanded.toggle() }
                 }
+                // 確定直後の次語候補は、右端の × で破棄できる
+                if model.isNextWordCandidates && !model.candidates.isEmpty {
+                    BarIconButton(
+                        systemName: "xmark", label: "次語候補を閉じる", identifier: "candidate.dismissNextWord"
+                    ) { model.dismissNextWordCandidates() }
+                }
             }
             // 検証用の画面は DEBUG / TestFlight のビルドで、開発者モード（設定 `developer.mode`）がオンのときだけ
             // （App Store 版では出さない）
@@ -1360,6 +1366,43 @@ private struct ExpandToggle: View {
             .accessibilityElement()
             .accessibilityLabel(expanded ? "候補を閉じる" : "候補を広げる")
             .accessibilityIdentifier("candidate.expand")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+}
+
+/// 候補バー右端の小さなアイコンボタン（`ExpandToggle` と同じ幅 36pt × バーの高さいっぱい、同じ押下の受け方）
+private struct BarIconButton: View {
+    let systemName: String
+    let label: String
+    let identifier: String
+    let action: () -> Void
+    @GestureState private var pressed = false
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15))
+            .foregroundColor(Color(UIColor.label))
+            .frame(width: 36)
+            .frame(maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(UIColor.label).opacity(pressed ? 0.12 : 0))
+            )
+            .background(Color.black.opacity(0.01))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($pressed) { _, state, _ in state = true }
+                    .onEnded { value in
+                        guard abs(value.translation.width) < 44, abs(value.translation.height) < 44 else { return }
+                        NagiKeyFeedback.keyDown()
+                        action()
+                    }
+            )
+            .accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(identifier)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { action() }
     }

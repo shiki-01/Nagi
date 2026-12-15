@@ -124,7 +124,12 @@ fn surfaces(items: &[Value]) -> Vec<String> {
 #[test]
 fn declared_client_gets_whole_then_prefixes_then_single_characters() {
     let mut s = server(Some(true), false);
-    let items = typed(&mut s, "きょうはいいてんき");
+    let mut items = typed(&mut s, "きょうはいいてんき");
+    // 末尾の「形式の変換」（読み全体のひらがな・カタカナ・半角カタカナ）は別枠で最後に付く
+    assert_eq!(items.pop().unwrap()["surface"], "ｷｮｳﾊｲｲﾃﾝｷ");
+    while items.last().is_some_and(|i| i.get("covers").is_none()) {
+        items.pop();
+    }
     let covers: Vec<u64> = items
         .iter()
         .map(|i| i["covers"].as_u64().unwrap_or(9))

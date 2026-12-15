@@ -95,7 +95,7 @@ fn reading_kakko_offers_decorated_brackets() {
     assert_eq!(s[0], "かっこ");
     assert_eq!(&s[1..4], ["「」", "『』", "（）"]);
     // 末尾は形式の変換（既出のひらがなは重ねない）
-    assert_eq!(&s[s.len() - 3..], ["カッコ", "ｋａｋｋｏ", "kakko"]);
+    assert_eq!(&s[s.len() - 3..], ["ｶｯｺ", "ｋａｋｋｏ", "kakko"]);
 }
 
 #[test]
@@ -135,10 +135,13 @@ fn japanese_segment_ends_with_hiragana_katakana_and_width_forms() {
         press(&mut e, "Space")
     };
     let s = surfaces(&r);
-    assert_eq!(s, ["今日", "京", "きょう", "キョウ", "ｋｙｏｕ", "kyou"]);
+    assert_eq!(
+        s,
+        ["今日", "京", "きょう", "キョウ", "ｷｮｳ", "ｋｙｏｕ", "kyou"]
+    );
     let items = &r.candidates.as_ref().unwrap().items;
     assert_eq!(items[2].sources, [CandidateSource::Kana]);
-    assert_eq!(items[4].sources, [CandidateSource::Rewriter]);
+    assert_eq!(items[5].sources, [CandidateSource::Rewriter]);
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn width_forms_are_omitted_when_romaji_is_unknown() {
     } else {
         press(&mut e, "Space")
     };
-    assert_eq!(surfaces(&r), ["きょう", "今日", "キョウ"]);
+    assert_eq!(surfaces(&r), ["きょう", "今日", "キョウ", "ｷｮｳ"]);
 }
 
 #[test]
@@ -199,9 +202,9 @@ fn form_candidates_survive_the_candidate_limit() {
     };
     let s = surfaces(&r);
     assert!(s.len() <= 50, "{}", s.len());
-    // 現在の表記（読みそのまま）は先頭にあるので、末尾に足されるのは残りの 3 つ
+    // 現在の表記（読みそのまま）は先頭にあるので、末尾に足されるのは残りの 4 つ
     assert_eq!(s[0], "きょう");
-    assert_eq!(&s[s.len() - 3..], ["キョウ", "ｋｙｏｕ", "kyou"]);
+    assert_eq!(&s[s.len() - 4..], ["キョウ", "ｷｮｳ", "ｋｙｏｕ", "kyou"]);
 }
 
 #[test]

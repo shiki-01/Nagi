@@ -634,6 +634,19 @@ fn next_words_appear_after_commit_and_vanish_on_input() {
 }
 
 #[test]
+fn cancel_dismisses_next_words_and_consumes() {
+    let (mut e, _rec) = next_word_engine(true);
+    convert_and_commit(&mut e, "s");
+    let r = e.perform_action("s", &nagi_protocol::methods::TouchAction::Cancel);
+    assert!(r.consumed, "次語候補の破棄は消費する");
+    let c = r.candidates.expect("候補バーを閉じる差分");
+    assert!(!c.visible && c.items.is_empty());
+    // もう一度 Cancel しても消す物が無いので消費しない
+    let r = e.perform_action("s", &nagi_protocol::methods::TouchAction::Cancel);
+    assert!(!r.consumed);
+}
+
+#[test]
 fn next_words_are_off_when_disabled() {
     let (mut e, _rec) = next_word_engine(false);
     let r = convert_and_commit(&mut e, "s");
@@ -1432,7 +1445,7 @@ fn sentence_view_shows_multiple_whole_sentence_candidates() {
         .iter()
         .map(|c| c.surface.as_str())
         .collect();
-    // N-best のあとに、末尾の「形式の変換」（ひらがな・カタカナ・全角英数・半角英数）
+    // N-best のあとに、末尾の「形式の変換」（ひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数）
     assert_eq!(
         surfaces,
         [
@@ -1440,6 +1453,7 @@ fn sentence_view_shows_multiple_whole_sentence_candidates() {
             "京はいい",
             "きょうはいい",
             "キョウハイイ",
+            "ｷｮｳﾊｲｲ",
             "ｋｙｏｕｈａｉｉ",
             "kyouhaii"
         ]
@@ -1849,7 +1863,17 @@ fn sentence_view_appends_whole_reading_dictionary_candidates_after_nbest() {
     // N-best（紙・神）が先頭のまま、重複しない辞書候補が続き、末尾に全角英数・半角英数
     assert_eq!(
         candidate_surfaces(&r),
-        ["紙", "神", "髪", "上", "かみ", "カミ", "ｋａｍｉ", "kami"]
+        [
+            "紙",
+            "神",
+            "髪",
+            "上",
+            "かみ",
+            "カミ",
+            "ｶﾐ",
+            "ｋａｍｉ",
+            "kami"
+        ]
     );
     let items = &r.candidates.as_ref().unwrap().items;
     // 同じ表記は出所を併記する

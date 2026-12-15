@@ -41,7 +41,7 @@ const LEFT_CONTEXT_CHARS: usize = 40;
 const CANDIDATE_LIMIT: usize = 50;
 /// 候補の末尾に並べる「形式の変換」（ひらがな・カタカナ・全角英数・半角英数）の最大数。
 /// 上限 `CANDIDATE_LIMIT` で切るときも、この枠は末尾に残す
-const FORM_CANDIDATES_MAX: usize = 4;
+const FORM_CANDIDATES_MAX: usize = 5;
 /// 英語の綴りの「もしかして」の最大件数
 const ENGLISH_SPELLINGS_MAX: usize = 3;
 /// グライド入力で認識した読みを、候補として出す最大数
@@ -184,7 +184,7 @@ impl Default for EngineConfig {
             predict_min_chars: 1,
             next_word_enabled: false,
             next_word_count: 5,
-            suggest_max: 120,
+            suggest_max: 200,
             symbol_position: SymbolPosition::default(),
             alnum_width: AlnumWidth::default(),
             composing_chunk_len: 30,
@@ -504,6 +504,10 @@ fn is_rewriter_symbol(surface: &str, sources: &[CandidateSource], symbols: &[Str
 /// 入力中の候補の最大件数
 const COMPOSING_CANDIDATES_LIMIT: usize = 12;
 
+/// `partial_suggestions`（モバイル）での、読み全体を置き換える入力中の候補の最大件数。
+/// 一覧をスクロールして接頭辞・単語単位の候補へ降りていくため、通常の候補を多めに出す
+const COMPOSING_CANDIDATES_LIMIT_PARTIAL: usize = 30;
+
 /// 読み全体が記号の読みに一致したときに入力中の候補へ足す記号の最大件数（H-60）
 const SYMBOL_WHOLE_LIMIT: usize = 16;
 
@@ -514,14 +518,15 @@ const SYMBOL_PREFIX_LIMIT: usize = 3;
 /// 切り方違いの似た候補を並べるので少なく、短いほど語として意味のある候補が増える
 fn prefix_candidates_limit(len: usize) -> usize {
     match len {
-        0..=2 => 6,
-        3..=4 => 4,
-        _ => 2,
+        0..=1 => 30,
+        2 => 10,
+        3..=4 => 8,
+        _ => 6,
     }
 }
 
 /// 1 文字の読みの候補（漢字）の最大件数（H-58）
-const PREFIX_TAIL_LIMIT: usize = 20;
+const PREFIX_TAIL_LIMIT: usize = 30;
 
 /// 12 キーのトグル入力で、直前に入れた文字（同じキーが続けて押されたら置き換える）
 #[derive(Debug, Clone, Copy)]
@@ -638,14 +643,19 @@ fn push_candidate_with(
     }
 }
 
-/// 候補の末尾に並べる「形式の変換」: ひらがな・カタカナ（出所 `Kana`）、全角英数・半角英数
+/// 候補の末尾に並べる「形式の変換」（最大 `FORM_CANDIDATES_MAX` 種）: ひらがな・全角カタカナ・
+/// 半角カタカナ（出所 `Kana`。半角は半角カナにできる文字だけのとき）、全角英数・半角英数
 /// （出所 `Rewriter`。入力したローマ字 `raw` が分かるときだけ）。既出の表記は呼び出し側が
 /// 重ねない（`push_candidate`）
 fn form_candidates(reading: &str, raw: Option<&str>) -> Vec<(String, CandidateSource)> {
+    let katakana = to_katakana(reading);
     let mut out = vec![
         (reading.to_string(), CandidateSource::Kana),
-        (to_katakana(reading), CandidateSource::Kana),
+        (katakana.clone(), CandidateSource::Kana),
     ];
+    for surface in nagi_rewriter::HankakuKatakana.rewrite(&katakana) {
+        out.push((surface, CandidateSource::Kana));
+    }
     if let Some(raw) = raw {
         for surface in nagi_rewriter::ZenkakuAlnum.rewrite(raw) {
             out.push((surface, CandidateSource::Rewriter));
@@ -1142,7 +1152,16 @@ impl Engine {
         sess.touch_toggle = None;
         let had_auto_space = std::mem::take(&mut sess.auto_space);
         let mut commit = String::new();
+        // 確定直後の次語候補は、Cancel（右端の ×）で破棄する。候補バーを閉じる操作なので消費する
+        let dismiss_next_words = matches!(action, TouchAction::Cancel)
+            && matches!(sess.state, State::Direct)
+            && !sess.next_words.is_empty();
+        if dismiss_next_words {
+            sess.last_word = None;
+            sess.next_words.clear();
+        }
         let consumed = match Self::touch_to_action(&sess.state, action) {
+            _ if dismiss_next_words => true,
             Some(mapped) => {
                 // 確定取消以外の操作が来たら、確定直後の記憶を捨てる（キー経路と同じ）
                 if !matches!(mapped, Action::UndoCommit) {
@@ -1582,6 +1601,9 @@ impl Engine {
             if self.config.symbol_position == SymbolPosition::Last {
                 self.insert_symbol_items(&mut items, reading);
             }
+            if self.partial_suggestions {
+                self.append_form_items(&mut items, sess, reading);
+            }
             self.prepend_glide_items(&mut items, sess, reading);
             items
         } else {
@@ -1602,6 +1624,40 @@ impl Engine {
                 }
             }
             items
+        }
+    }
+
+    /// 入力中の候補の一番最後に「形式の変換」（ひらがな・全角カタカナ・半角カタカナ、打鍵列が分かれば
+    /// 全角英数・半角英数）を足す。上限（`suggest_max`）で押し出されないよう上限の外に置く。
+    /// すでに読み全体の候補にある表記は重ねない
+    fn append_form_items(&self, items: &mut Vec<ComposingItem>, sess: &Session, reading: &str) {
+        let total = reading.chars().count();
+        let composer = &sess.composer;
+        let raw = (composer.text() == reading && composer.pending().is_empty())
+            .then(|| self.build_raw_map(composer).raw_for(0, reading))
+            .flatten();
+        for (surface, source) in form_candidates(reading, raw.as_deref()) {
+            if items
+                .iter()
+                .any(|i| i.surface == surface && i.covers == total)
+            {
+                continue;
+            }
+            items.push(ComposingItem {
+                surface,
+                covers: total,
+                sources: vec![source],
+                reading: None,
+            });
+        }
+    }
+
+    /// 読み全体を置き換える入力中の候補の最大件数（`partial_suggestions` のときは多め）
+    fn composing_limit(&self) -> usize {
+        if self.partial_suggestions {
+            COMPOSING_CANDIDATES_LIMIT_PARTIAL
+        } else {
+            COMPOSING_CANDIDATES_LIMIT
         }
     }
 
@@ -1637,7 +1693,7 @@ impl Engine {
                 reading: None,
             },
         );
-        items.truncate(COMPOSING_CANDIDATES_LIMIT);
+        items.truncate(self.composing_limit());
     }
 
     /// カタカナ語の原語（`こんぴゅーたー` → `コンピューター` の次に `computer`）を、読み全体の候補に足す。
@@ -1779,9 +1835,14 @@ impl Engine {
                     .collect();
                 let mut inserted = 0;
                 let position = self.config.symbol_position;
+                let all = self.backend.symbol_candidates(&prefix);
                 if matches!(position, SymbolPosition::Last | SymbolPosition::Off) {
-                    let all = self.backend.symbol_candidates(&prefix);
                     found.retain(|(s, src)| !is_rewriter_symbol(s, src, &all));
+                } else {
+                    // 記号は下の挟み込み（最大 `SYMBOL_PREFIX_LIMIT` 件）だけにする。接頭辞の上限が大きい
+                    // ほど Rewriter の記号が通常の候補として溢れるため、挟む分より後ろの記号は落とす
+                    let keep: Vec<&String> = all.iter().take(SYMBOL_PREFIX_LIMIT).collect();
+                    found.retain(|(s, src)| !is_rewriter_symbol(s, src, &all) || keep.contains(&s));
                 }
                 if len >= 2 && position != SymbolPosition::Off {
                     for surface in self
@@ -1821,6 +1882,24 @@ impl Engine {
                 }
                 (found, inserted)
             };
+        // 学習・ユーザー辞書の前方一致予測（接頭辞を予測の入力として、その接頭辞だけを置き換える）
+        let predicted = |len: usize, limit: usize| -> Vec<(String, Vec<CandidateSource>)> {
+            if !self.config.predict_enabled || len < self.config.predict_min_chars {
+                return Vec::new();
+            }
+            let prefix: String = chars[..len].iter().collect();
+            let ctx = CommitContext {
+                session_id: &sess.id,
+                app_id: sess.app_id.as_deref(),
+                secure_input: sess.effective_secure_input(),
+            };
+            self.backend
+                .predict(&ctx, &prefix, &left, limit)
+                .into_iter()
+                .filter(|c| c.surface != prefix && c.sources != [CandidateSource::Kana])
+                .map(|c| (c.surface, c.sources))
+                .collect()
+        };
         let add = |items: &mut Vec<ComposingItem>,
                    len: usize,
                    found: Vec<(String, Vec<CandidateSource>)>,
@@ -1845,7 +1924,8 @@ impl Engine {
                 added += 1;
             }
         };
-        let (tail, _) = candidates_of(1, PREFIX_TAIL_LIMIT);
+        let (mut tail, _) = candidates_of(1, PREFIX_TAIL_LIMIT);
+        tail.extend(predicted(1, PREFIX_TAIL_LIMIT / 3));
         let reserved = tail.len().min(PREFIX_TAIL_LIMIT);
         for len in (2..total).rev() {
             let room = max.saturating_sub(items.len() + reserved);
@@ -1853,8 +1933,10 @@ impl Engine {
                 break;
             }
             let limit = prefix_candidates_limit(len);
-            let (found, symbols) = candidates_of(len, limit);
-            add(items, len, found, room.min(limit + symbols));
+            let (mut found, symbols) = candidates_of(len, limit);
+            let predict_limit = limit.div_ceil(2);
+            found.extend(predicted(len, predict_limit));
+            add(items, len, found, room.min(limit + symbols + predict_limit));
         }
         let room = max.saturating_sub(items.len());
         add(items, 1, tail, room);
@@ -1885,6 +1967,7 @@ impl Engine {
         typing: &TypingSnapshot,
     ) -> Vec<ComposingItem> {
         let left = tail_chars(left_context, LEFT_CONTEXT_CHARS);
+        let limit = self.composing_limit();
         let total = reading.chars().count();
         let mut items: Vec<ComposingItem> = Vec::new();
         let mut push =
@@ -1933,9 +2016,9 @@ impl Engine {
             } else {
                 total
             };
-            let from_first =
-                self.backend
-                    .segment_candidates(&first.reading, &left, COMPOSING_CANDIDATES_LIMIT);
+            let from_first = self
+                .backend
+                .segment_candidates(&first.reading, &left, limit);
             // 先頭の文節だけへの補正（文節に割れた入力。実際の打鍵列は文節に対応づけられないので、
             // 読みからの復元で推定する）
             if best.len() > 1 {
@@ -1946,15 +2029,13 @@ impl Engine {
                 }
             }
             // 読み全体への補正。実際の打鍵列・タッチ座標・キー矩形はここで使う
-            for c in self.backend.fuzzy_candidates(
-                reading,
-                &typing.hint(),
-                &left,
-                COMPOSING_CANDIDATES_LIMIT,
-            ) {
+            for c in self
+                .backend
+                .fuzzy_candidates(reading, &typing.hint(), &left, limit)
+            {
                 fuzzy.push((c.surface, total, c.reading));
             }
-            let normal_cap = COMPOSING_CANDIDATES_LIMIT.saturating_sub(fuzzy.len().min(3));
+            let normal_cap = limit.saturating_sub(fuzzy.len().min(3));
             push(surface, total, sources, normal_cap);
             for c in from_first {
                 if !is_fuzzy(&c.sources) {
@@ -1964,25 +2045,20 @@ impl Engine {
         }
         let mut corrections: Vec<(String, usize, Option<String>)> = Vec::new();
         for (surface, covers, corrected) in fuzzy {
-            push(
-                surface.clone(),
-                covers,
-                vec![CandidateSource::Fuzzy],
-                COMPOSING_CANDIDATES_LIMIT,
-            );
+            push(surface.clone(), covers, vec![CandidateSource::Fuzzy], limit);
             corrections.push((surface, covers, corrected));
         }
         push(
             reading.to_string(),
             total,
             vec![CandidateSource::Kana],
-            COMPOSING_CANDIDATES_LIMIT,
+            limit,
         );
         push(
             to_katakana(reading),
             total,
             vec![CandidateSource::Kana],
-            COMPOSING_CANDIDATES_LIMIT,
+            limit,
         );
         // 補正候補に補正後の読みを付ける（通常の候補と同じ表記なら統合済みなので付けない）
         for (surface, covers, corrected) in corrections {

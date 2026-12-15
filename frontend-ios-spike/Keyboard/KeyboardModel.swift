@@ -929,6 +929,13 @@ final class KeyboardModel: ObservableObject {
         }
     }
 
+    /// 確定直後の次語候補を破棄する（候補バー右端の ×）。コアが次語候補を捨て、候補バーを閉じる差分を返す
+    func dismissNextWordCandidates() {
+        guard isNextWordCandidates else { return }
+        toggleState = nil
+        send("cancel") { $0.perform(.cancel) }
+    }
+
     /// スペースキーのスワイプによるカーソル移動。`steps` は右が正。
     /// 変換中は注目文節、入力中はプリエディット内のカーソルを、`arrow` と同じ Action で 1 つずつ動かす。
     /// 未入力ならホストの入力欄のカーソルをまとめて動かす（`adjustTextPosition`）

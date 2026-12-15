@@ -61,11 +61,22 @@ fn suggestions(e: &mut Engine) -> Vec<CandidateView> {
 
 const READING: &str = "きょうはいいてんき";
 
+/// 末尾の「形式の変換」（読み全体のひらがな・カタカナ・半角カタカナ）を除く
+fn without_forms(mut items: Vec<CandidateView>) -> Vec<CandidateView> {
+    while items
+        .last()
+        .is_some_and(|i| i.covers.is_none() && i.sources == [CandidateSource::Kana])
+    {
+        items.pop();
+    }
+    items
+}
+
 #[test]
 fn whole_then_shorter_prefixes_then_single_characters() {
     let mut e = engine(Arc::new(Gen), true, 120);
     type_kana(&mut e, READING);
-    let items = suggestions(&mut e);
+    let items = without_forms(suggestions(&mut e));
     // 読み全体 → 長い接頭辞から短い接頭辞へ（covers は単調に減る）→ 最後は 1 文字
     let covers: Vec<u32> = items
         .iter()
@@ -128,9 +139,11 @@ fn suggest_max_caps_the_total_and_keeps_the_single_character_tail() {
     let mut e = engine(Arc::new(Gen), true, 15);
     type_kana(&mut e, READING);
     let items = suggestions(&mut e);
-    assert!(items.len() <= 15, "{}", items.len());
+    // 末尾の「形式の変換」（半角カタカナ）は上限の外に置く
+    assert!(items.len() <= 16, "{}", items.len());
     // 途中の接頭辞で埋まっても、1 文字の候補は押し出されない
-    assert_eq!(items.last().and_then(|i| i.covers), Some(1), "{items:?}");
+    let tail = items.len() - 1;
+    assert_eq!(items[tail - 1].covers, Some(1), "{items:?}");
 }
 
 #[test]
@@ -287,7 +300,12 @@ fn symbol_prefix_is_limited_and_only_for_declared_clients() {
         .filter(|i| i.covers == Some(3) && i.sources == [CandidateSource::Rewriter])
         .map(|i| i.surface.as_str())
         .collect();
-    assert_eq!(prefix, ["「」", "『』", "（）"], "{items:?}");
+    // 挟む記号は先頭の候補の直後に最大 3 件（接頭辞の上限が増えると、辞書の通常候補として
+    // 続きの記号が出ることはある）
+    assert_eq!(&prefix[..3], ["「」", "『』", "（）"], "{items:?}");
+    let first = items.iter().position(|i| i.covers == Some(3)).unwrap();
+    assert_eq!(items[first + 1].surface, "「」", "{items:?}");
+    assert_eq!(items[first + 3].surface, "（）", "{items:?}");
     assert!(items.iter().any(|i| i.surface == "格好いい"));
     let mut e = engine(symbol_backend(), false, 120);
     type_kana(&mut e, word);
@@ -406,5 +424,53 @@ fn symbol_position_applies_to_prefix_symbols() {
             .collect::<Vec<_>>(),
         ["「」", "『』", "（）"],
         "{last:?}"
+    );
+}
+
+#[test]
+fn composing_ends_with_the_five_forms_even_when_capped() {
+    // ローマ字で打つと打鍵列が分かるので、全角英数・半角英数も末尾に付く
+    let mut e = engine(Arc::new(Gen), true, 12);
+    for c in "kyouha".chars() {
+        e.process_key("s", &parse_key(&c.to_string()).unwrap());
+    }
+    let items = suggestions(&mut e);
+    let surfaces: Vec<&str> = items.iter().map(|i| i.surface.as_str()).collect();
+    let n = surfaces.len();
+    assert_eq!(
+        &surfaces[n - 3..],
+        ["ｷｮｳﾊ", "ｋｙｏｕｈａ", "kyouha"],
+        "{surfaces:?}"
+    );
+    // ひらがな・全角カタカナも一覧のどこかに 1 回ずつ出る
+    for s in ["きょうは", "キョウハ"] {
+        assert_eq!(
+            surfaces.iter().filter(|x| **x == s).count(),
+            1,
+            "{surfaces:?}"
+        );
+    }
+}
+
+#[test]
+fn kana_input_without_raw_ends_with_three_forms() {
+    let mut e = engine(Arc::new(Gen), true, 200);
+    type_kana(&mut e, READING);
+    let items = suggestions(&mut e);
+    let last = items.last().unwrap();
+    assert_eq!(last.surface, "ｷｮｳﾊｲｲﾃﾝｷ", "{items:?}");
+}
+
+#[test]
+fn staged_prefix_candidates_include_predictions() {
+    let backend = MockBackend::new().with_predictions("きょう", vec!["今日は晴れ"]);
+    let mut e = engine(Arc::new(backend), true, 200);
+    type_kana(&mut e, "きょうは");
+    let items = suggestions(&mut e);
+    assert!(
+        items
+            .iter()
+            .any(|i| i.surface == "今日は晴れ" && i.covers == Some(3)),
+        "{items:?}"
     );
 }

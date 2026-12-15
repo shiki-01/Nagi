@@ -876,7 +876,7 @@ impl Default for ConvertSection {
             date_time: true,
             half_width_alnum: AlnumWidth::FollowInput,
             loanword: LoanwordSection::default(),
-            suggest_max: 120,
+            suggest_max: 200,
             symbol_position: SymbolPosition::AfterBest,
             time_zone: "auto".to_string(),
         }
@@ -2616,9 +2616,9 @@ min_chars = 3
 
     #[test]
     fn test_convert_suggest_max_default_and_range() {
-        let (config, _) = parse("[convert]\nsuggest_max = 200\n").expect("parse");
-        assert_eq!(config.convert.suggest_max, 200);
-        assert_eq!(Config::default().convert.suggest_max, 120);
+        let (config, _) = parse("[convert]\nsuggest_max = 150\n").expect("parse");
+        assert_eq!(config.convert.suggest_max, 150);
+        assert_eq!(Config::default().convert.suggest_max, 200);
         assert!(Config::default().validate().is_empty());
         for bad in [0, 11, 501] {
             let mut config = Config::default();

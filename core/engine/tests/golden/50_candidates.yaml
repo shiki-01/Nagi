@@ -10,7 +10,7 @@
     - key: "Space"
       expect: {state: converting, candidates_visible: false, focus: 0}
     - key: "Space"
-      expect: {state: converting, candidates_visible: true, selected: 1, candidates: ["愛", "亜", "あ", "ア", "ａ", "a"]}
+      expect: {state: converting, candidates_visible: true, selected: 1, candidates: ["愛", "亜", "あ", "ア", "ｱ", "ａ", "a"]}
 
 - name: cand-next-space-cycles
   backend: mock
@@ -33,6 +33,8 @@
       expect: {candidates_visible: true, selected: 4}
     - key: "Space"
       expect: {candidates_visible: true, selected: 5}
+    - key: "Space"
+      expect: {candidates_visible: true, selected: 6}
     - key: "Space"
       expect: {candidates_visible: true, selected: 0}
 
@@ -58,6 +60,8 @@
     - key: "Down"
       expect: {selected: 5}
     - key: "Down"
+      expect: {selected: 6}
+    - key: "Down"
       expect: {selected: 0}
 
 - name: cand-up-arrow
@@ -76,9 +80,9 @@
     - key: "Up"
       expect: {selected: 0}
     - key: "Up"
-      expect: {selected: 5}
+      expect: {selected: 6}
     - key: "Up"
-      expect: {selected: 4}
+      expect: {selected: 5}
 
 - name: cand-shift-space-prev
   backend: mock
@@ -96,9 +100,9 @@
     - key: "Shift+Space"
       expect: {selected: 0}
     - key: "Shift+Space"
-      expect: {selected: 5}
+      expect: {selected: 6}
     - key: "Shift+Space"
-      expect: {selected: 4}
+      expect: {selected: 5}
 
 - name: cand-ctrl-n-next
   backend: mock
@@ -275,7 +279,7 @@
     - key: "Space"
       expect: {state: converting}
     - key: "Space"
-      expect: {candidates: ["愛", "亜", "あ", "ア", "ａ", "a"], selected: 1}
+      expect: {candidates: ["愛", "亜", "あ", "ア", "ｱ", "ａ", "a"], selected: 1}
 
 - name: cand-dedup-by-surface
   backend: mock

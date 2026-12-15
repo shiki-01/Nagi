@@ -510,6 +510,11 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         engine.action("start_convert") { r -> apply(r, null) }
     }
 
+    override fun onDismissNextWords() {
+        if (!viaCore()) return
+        engine.action("cancel") { r -> apply(r, null) }
+    }
+
     override fun onDismiss() {
         requestHideSelf(0)
     }
