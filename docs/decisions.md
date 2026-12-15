@@ -2697,7 +2697,7 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **`nagi-eval --beam` / `--beam-width <N>`（`2e3efc4`）**: `core/server/src/bin/nagi_eval.rs` に `sentence_candidates` によるビームサーチ込み評価と N-best 上限正解率の出力を追加（未指定時の挙動は不変）。`--no-llm --beam`（幅 10）で TOTAL 403/609（66.2%）・N-best 上限 335/355（94.4%）・p95=1.0ms を確認。
 - **Phase 4 スタイル変換 `StyleAction` 基盤（`c404636`）**: `[style]`（`model_path` / `unload_after_sec` / `max_tokens`）と `[[style.actions]]`（`id` / `name` / `prompt` / `keybind` / `model`）、`Action::StyleAction(id)`、`StateKind::StyleAction`（`Esc` キャンセル、古い `revision` 破棄、`SegmentKind::Styled`＋Backspace/Esc Undo）、`StyleBackend` trait、`ConfiguredStyleBackend`、サーバー非同期実行（`update_preedit` / `notify(style_error)`、`capabilities.style_conversion`）、`core/infer/src/style.rs`（`render_prompt`＋`#[cfg(feature = "llama")]` `LlamaStyleBackend` 遅延ロード/アイドル解放）を実装（プロトコル破壊なし、実 GGUF モデルでの実生成はモデル未配置のため未検証。テスト: `core/engine/tests/style_action.rs`・`core/server/tests/style_action.rs`）。
 
-### H-151. モバイル候補の段階的拡充・末尾 5 表記保証・次語候補の × 破棄ボタン（2026-12-15、ユーザー依頼・実装済み `954626f`）
+### H-151. モバイル候補の段階的拡充・末尾 5 表記保証・次語候補の × 破棄ボタン（2026-12-15、ユーザー依頼・実装済み `954626f`・iOS 実機確認済み〈TestFlight ビルド 86/87〉）
 
 - **段階的拡充と既定上限の拡大**: `partial_suggestions`（iOS / Android）時の読み全体上限を 12→30 件、既定 `convert.suggest_max` を 120→200 件、接頭辞長別上限（1 文字 30 / 2 文字 10 / 3〜4 文字 8 / 5 文字以上 6）へ拡大し、各接頭辞で学習/ユーザー辞書の前方一致予測も混ぜてスクロール時に単語・文字単位で段階的に展開されるようにした。
 - **末尾 5 表記保証（`form_candidates`）**: `form_candidates`（`FORM_CANDIDATES_MAX = 5`）に半角カタカナを追加し、ひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数（ASCII ローマ字打鍵あり時）の最大 5 表記を Converting に加え Composing（`partial_suggestions` 時）の最後尾へ上限枠外で必ず保証。
@@ -2708,7 +2708,7 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **RPC ラッパー追加**: `frontend-macos/Sources/NagiClient/EngineSupervisor.swift` へキー割当 6 種・ユーザー辞書 5 種・学習統計/抑制語 4 種・バックアップ 2 種の RPC ラッパーを追加。
 - **状態モデルと 4 タブ設定画面**: SwiftUI 非依存の状態モデル 3 種（`KeymapSettingsState` / `UserDictSettingsState` / `LearningSettingsState`）＋XCTest と、4 タブ（一般・キー割当・ユーザー辞書・学習と抑制語）の `TabView` 設定画面（680×560、iOS 専用設定を一般タブから除外）を実装。CI `macos-frontend.yml` で実コンパイル・テスト予定。
 
-### H-153. QWERTY 上段上フリック数字誤爆の誤字訂正（2026-12-15、ユーザー依頼・実装済み `3fbee1f`・`8112e48`）
+### H-153. QWERTY 上段上フリック数字誤爆の誤字訂正（2026-12-15、ユーザー依頼・実装済み `3fbee1f`・`8112e48`・`e26679e`・`c0ad076`・iOS 実機確認済み〈TestFlight ビルド 87〉）
 
 - **背景**: モバイル QWERTY キーボードで上段（`q`〜`p`）を上方向へフリックして数字を入力する操作で、意図せず数字が混ざる誤爆（例: `5oukyou`、`5he`、`h3llo`、`w9rk`）が起きる。
 - **ローマ字復元（`core/romaji/src/lib.rs`）**: `top_row_letter_for_digit`（`1`→`q`、`2`→`w`、…、`0`→`p`）と `Composer::flick_digit_recovered_reading` を追加。保留なし・非 literal モード・数字 1〜3 個（`FLICK_DIGIT_MAX = 3`）・非数字打鍵が数字以上・元の打鍵列の再打鍵（`replay`）が現在のバッファ文字列と一致・変換後が 1 文字以上の完全ひらがな（`ぁ`〜`ん` と `ー`、未確定ローマ字や英字・数字が残らない）のときだけ復元読みを返す（`123`・`2026nen`・`5nin` 等は対象外）。
@@ -2717,12 +2717,13 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **モバイル追従（`8112e48`）**: iOS（`frontend-ios-spike/Keyboard/TouchLogic.swift`）と Android（`frontend-android/app/src/main/kotlin/com/shiki01/nagi/EnglishAssist.kt`）の `EnglishWord.current` も、英字 2 文字以上＋数字 1〜2 文字混じり語（末尾が英字）をコアへ渡すよう追従し、単体テスト（`TouchLogicTests.swift` / `EnglishAssistTest.kt`）を追加した。
 - **追記・動的フリックマップ化（`e26679e`・`c0ad076`、2026-12-15）**: レイアウトごとにフリック割り当てが異なるケースに対応するため、プロトコル型を変えずに `SetLayoutGeometryParams.keys` へ `id: "flick:<dir>:<letter>"` / `label: "<フリック文字>"`（1 文字の非英字）を載せる規約を追加。iOS `LayoutGeometry.swift` から実レイアウトのフリック割り当てを自動送信し、コア（`SetLayoutGeometryParams::flick_letter_map`・`Composer::flick_recovered_reading`・`Assistant.flick_map`）は `flick:*` があればそのレイアウトの実際の割り当て（数字・記号問わず任意）だけを使い、無い場合のみ既定 `1→q..0→p` へフォールバックする（Android は `set_layout_geometry` 未送信のため既定フォールバック）。
 
-### H-154. iOS: Discord での未確定文字列残留・再表示不具合の修正と診断ログ強化（2026-12-15、実装済み `d9f7f19`、`ios-test`・TestFlight ビルド 86 通過、要実機確認）
+### H-154. iOS: Discord での未確定文字列残留・再表示不具合の修正と診断ログ強化（2026-12-15、実装済み `d9f7f19`・`ccb260b`・TestFlight ビルド 87 実機確認済み）
 
 - **症状**: Discord（React Native）等で送信ボタンにより入力欄が空になっても `textDidChange` が届かないことがあり、キーボード側（applier・コア）に未確定文字列が残留して次の入力時に再表示される（例: `w` を送信したあとに `a` を打つと「わ」になる）。
 - **食い違い検出と破棄（`frontend-ios-spike/Keyboard/HostCompositionApplier.swift`）**: 純粋関数 `HostDivergence.evaluate`（`consistent` / `undecidable` / `diverged`）を追加。`textDidChange`（`KeyboardModel.hostTextChanged`）およびキー処理直前（`KeyboardModel.send`）の両方で `reconcileWithHost` → `applier.discardIfDiverged` を呼び、`diverged` 時はホストへ一切書き込まず applier・コア（`focusOut` / `focusIn`）・表示状態（`discardCompositionState`）を破棄する。
 - **誤判定防止ガード**: `pending` あり（`hasPending`）、自己操作から 0.4 秒以内（`HostDivergence.graceInterval = 0.4`）、`hasText == nil`、`before == nil`、キャレット先頭（`cursor == 0`）では破棄しない（`undecidable`）。**Build 86 実機フィードバック修正（`ccb260b`、2026-12-15）**: Build 86 では Discord 残留自体は解消したが、`hasText == true` でも `before` 不一致で `.diverged` を返していたため、長文入力中に誤破棄されてホストの `markedTextRange` が次の 1 打鍵で丸ごと上書き消失する回帰が発生。`.diverged` は **`hasText == false`（入力欄が完全に空）のみ**に厳格限定し、`hasText == true` では `before` が空・切り詰め・不一致でも絶対に破棄しない（`.undecidable` でログ記録のみ）よう修正＋回帰テストを追加した。
-- **診断ログ強化とテスト**: `HostCompositionApplier.logSnapshot` を追加して `DiagLog` へ `commit_method`（`insert` / `mark` / `delete`）・`shownMarked`・`pending`・`hasText`・`before` 末尾・直近確定情報（`lastCommitInfo`）を記録し（パスワード欄は長さのみ）、`KeyboardViewController.textDidChange` で呼び出し有無（`textDidChange called current=...`）を記録する。`frontend-ios-spike/Tests/HostCompositionApplierTests.swift` にテスト 8 件を追加。
+- **診断ログ強化とテスト**: `HostCompositionApplier.logSnapshot` を追加して `DiagLog` へ `commit_method`（`insert` / `mark` / `delete`）・`shownMarked`・`pending`・`hasText`・`before` 末尾・直近確定情報（`lastCommitInfo`）を記録し（パスワード欄は長さのみ）、`KeyboardViewController.textDidChange` で呼び出し有無（`textDidChange called current=...`）を記録する。`frontend-ios-spike/Tests/HostCompositionApplierTests.swift` にテスト 10 件を追加。
+- **実機確認（2026-12-15、TestFlight ビルド 87）**: ユーザー報告により、Discord 送信後の残留解消・長文入力時の非消失・変換・次語候補右端 `×`・動的フリック誤爆訂正とも問題なしを確認済み。
 
 ### H-155. Phase 4 スタイル変換用 GGUF モデルの選定・実測比較（2026-12-15、実測完了 `a59cab3`、`docs/style-model-eval.md`）
 
