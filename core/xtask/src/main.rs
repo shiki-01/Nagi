@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use build_dict::DictSource;
-use fetch_model::ModelVariant;
+use fetch_model::{ModelVariant, StylePreset};
 
 #[derive(Parser)]
 #[command(name = "xtask", about = "Nagi 開発用タスク（OS 非依存）")]
@@ -83,6 +83,12 @@ enum Task {
     FetchModel {
         #[arg(long, value_enum, default_value_t = ModelVariant::Small)]
         variant: ModelVariant,
+    },
+    /// スタイル変換モデル（Qwen2.5-Instruct GGUF、Apache-2.0）を取得し SHA-256 検証する（data/models/ へ）。
+    /// standard は 1.5B（既定）、light は 0.5B
+    FetchStyleModel {
+        #[arg(long, value_enum, default_value_t = StylePreset::Standard)]
+        preset: StylePreset,
     },
     /// protocol の型から Swift の型を生成する（typeshare-cli が必要）
     GenTypes,
@@ -218,6 +224,7 @@ fn main() -> ExitCode {
         Task::FetchEnglish => fetch_english::run(),
         Task::FetchLoanword { from } => fetch_loanword::run(from),
         Task::FetchModel { variant } => fetch_model::run(variant),
+        Task::FetchStyleModel { preset } => fetch_model::run_style(preset),
         Task::GenTypes => types::generate(),
         Task::CheckTypes => types::check(),
         Task::BundleMacos {

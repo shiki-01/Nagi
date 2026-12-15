@@ -323,6 +323,15 @@ pub fn definitions() -> Vec<SettingDef> {
         )
         .restart(),
         def(
+            "conversion.gpu_layers",
+            "変換",
+            "GPU オフロード層数",
+            "LLM の何層を GPU（Metal / CUDA / Vulkan 等）で処理するかです。0 なら CPU のみ、99 など大きな値で全層を GPU に載せます。GPU に対応したビルドでのみ有効です。変更は次回起動時に反映されます。",
+            int(0, 999, 1),
+        )
+        .platforms(SettingPlatforms::Desktop)
+        .restart(),
+        def(
             "conversion.sync_budget_ms",
             "変換",
             "Space 変換の待ち時間（ミリ秒）",
@@ -926,6 +935,7 @@ fn from_config(config: &Config, key: &str) -> Option<SettingValue> {
         "conversion.composing_chunk_len" => Some(n(config.conversion.composing_chunk_len)),
         "conversion.model" => config.conversion.model.clone().map(Text),
         "conversion.n_threads" => Some(n(config.conversion.n_threads)),
+        "conversion.gpu_layers" => Some(n(config.conversion.gpu_layers as usize)),
         "conversion.max_latency_ms" => Some(Int(
             i32::try_from(config.conversion.max_latency_ms).unwrap_or(i32::MAX)
         )),
@@ -1309,15 +1319,18 @@ mod tests {
                     SettingValue::Int(3),
                 ),
                 set("conversion.n_threads", SettingValue::Int(9)),
+                set("conversion.gpu_layers", SettingValue::Int(99)),
+                set("conversion.gpu_layers", SettingValue::Int(1000)),
             ],
         )
         .unwrap();
-        assert_eq!(r.applied.len(), 5);
-        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.applied.len(), 6);
+        assert_eq!(r.errors.len(), 2);
         let (c, issues) = crate::parse(&r.source).unwrap();
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(c.conversion.model.as_deref(), Some("m.gguf"));
         assert_eq!(c.conversion.n_threads, 4);
+        assert_eq!(c.conversion.gpu_layers, 99);
         assert_eq!(c.conversion.max_context_length, Some(50));
         assert_eq!(c.conversion.max_latency_ms, 200);
         assert_eq!(c.conversion.live_conversion_min_key_length, 3);

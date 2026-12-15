@@ -102,6 +102,7 @@ fn get_settings_returns_defaults_and_not_explicit() {
             "ios"
         } else if i["key"] == "input.show_reading"
             || i["key"] == "input.english.literal_correction"
+            || i["key"] == "conversion.gpu_layers"
             || i["key"].as_str().is_some_and(|k| k.starts_with("windows."))
         {
             "desktop"

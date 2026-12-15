@@ -51,6 +51,57 @@ impl ModelKind {
     }
 }
 
+/// スタイル変換モデル（Qwen2.5-Instruct GGUF、Apache-2.0）のプリセット。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleModelPreset {
+    /// Qwen2.5-1.5B-Instruct Q4_K_M（既定）
+    Standard,
+    /// Qwen2.5-0.5B-Instruct Q4_K_M
+    Light,
+}
+
+impl StyleModelPreset {
+    /// 全プリセット。
+    pub const ALL: [StyleModelPreset; 2] = [StyleModelPreset::Standard, StyleModelPreset::Light];
+
+    /// モデルの情報。
+    pub fn info(self) -> ModelInfo {
+        match self {
+            StyleModelPreset::Standard => ModelInfo {
+                url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                filename: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                size: 1_117_320_736,
+                sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+            },
+            StyleModelPreset::Light => ModelInfo {
+                url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                filename: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                size: 491_400_032,
+                sha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+            },
+        }
+    }
+}
+
+/// スタイル変換モデルを `dest_dir` へ取得する。既に存在して SHA-256 が一致したらスキップ。
+pub fn fetch_style_model(
+    preset: StyleModelPreset,
+    dest_dir: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), String> {
+    fetch_style_model_with(&UreqHttp, preset, dest_dir, progress)
+}
+
+/// [`fetch_style_model`] の HTTP 差し替え版。
+pub fn fetch_style_model_with(
+    http: &dyn Http,
+    preset: StyleModelPreset,
+    dest_dir: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), String> {
+    fetch_info_with(http, preset.info(), dest_dir, progress)
+}
+
 /// モデルを `dest_dir` へ取得する。既に存在して SHA-256 が一致したらスキップ。
 pub fn fetch_model(
     kind: ModelKind,
@@ -67,7 +118,16 @@ pub fn fetch_model_with(
     dest_dir: &Path,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), String> {
-    let info = kind.info();
+    fetch_info_with(http, kind.info(), dest_dir, progress)
+}
+
+/// 表の 1 件を取得・検証して保存する（zenz・スタイルモデル共通）。
+fn fetch_info_with(
+    http: &dyn Http,
+    info: ModelInfo,
+    dest_dir: &Path,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), String> {
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("ディレクトリ作成失敗 {}: {}", dest_dir.display(), e))?;
     let dest = dest_dir.join(info.filename);
@@ -146,6 +206,67 @@ mod tests {
             assert!(info.filename.ends_with(".gguf"));
             assert!(info.size > 0);
         }
+    }
+
+    #[test]
+    fn style_table_is_consistent() {
+        for preset in StyleModelPreset::ALL {
+            let info = preset.info();
+            assert_eq!(info.sha256.len(), 64);
+            assert!(info.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(info.url.starts_with("https://huggingface.co/Qwen/"));
+            assert!(info.url.ends_with(info.filename));
+            assert!(info.size > 0);
+        }
+        assert_ne!(
+            StyleModelPreset::Standard.info().filename,
+            StyleModelPreset::Light.info().filename
+        );
+    }
+
+    #[test]
+    fn style_sha_mismatch_fails_without_saving() {
+        let dir = std::env::temp_dir().join(format!("nagi-datafetch-style-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut events = Vec::new();
+        let err = fetch_style_model_with(
+            &FakeHttp(b"not a model".to_vec()),
+            StyleModelPreset::Light,
+            &dir,
+            &mut |p| events.push(p),
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 が不一致"), "{err}");
+        assert!(matches!(events[0], Progress::Download { .. }));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// ハッシュが一致する本文なら保存し、再実行は（ダウンロードせず）スキップする。
+    #[test]
+    fn fetch_info_saves_then_skips() {
+        let dir = std::env::temp_dir().join(format!("nagi-datafetch-info-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let body = vec![7u8; 1000];
+        let sha: String = Sha256::digest(&body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let sha: &'static str = Box::leak(sha.into_boxed_str());
+        let info = ModelInfo {
+            url: "https://example.invalid/x.gguf",
+            filename: "x.gguf",
+            size: 1000,
+            sha256: sha,
+        };
+        let mut events = Vec::new();
+        fetch_info_with(&FakeHttp(body.clone()), info, &dir, &mut |p| events.push(p)).unwrap();
+        assert!(matches!(events.last(), Some(Progress::Saved { .. })));
+        assert_eq!(fs::read(dir.join("x.gguf")).unwrap(), body);
+        let mut events = Vec::new();
+        fetch_info_with(&FakeHttp(Vec::new()), info, &dir, &mut |p| events.push(p)).unwrap();
+        assert!(matches!(events[..], [Progress::Skipped { .. }]));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

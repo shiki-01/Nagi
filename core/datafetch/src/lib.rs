@@ -1,6 +1,6 @@
 //! Nagi データ取得: Mozc OSS 辞書・zenz モデルの取得（SHA-256 検証）と、辞書バイナリの組み立て。
 //!
-//! `cargo xtask fetch-dict` / `build-dict` / `fetch-model` と `imserver --install-data` が共有する。
+//! `cargo xtask fetch-dict` / `build-dict` / `fetch-model` / `fetch-style-model` と `imserver --install-data` が共有する。
 //! データは同梱・再配布せず、利用者の手元で配布元（Mozc の GitHub raw、Hugging Face）から取得する。
 //! 進捗は [`Progress`] のコールバックで通知し、表示（stderr / JSON）は呼び出し側が決める。
 //!
@@ -19,7 +19,10 @@ pub use english::{
 };
 pub use http::{Body, Http, UreqHttp};
 pub use loanword::{JMDICT_FILE, LOANWORD_INDEX_FILE, build_loanword_index, install_loanword};
-pub use model::{ModelInfo, ModelKind, fetch_model, fetch_model_with};
+pub use model::{
+    ModelInfo, ModelKind, StyleModelPreset, fetch_model, fetch_model_with, fetch_style_model,
+    fetch_style_model_with,
+};
 pub use mozc::{
     MOZC_COMMIT, build_mozc_dict, fetch_mozc, fetch_mozc_with, mozc_file_count, mozc_file_names,
 };

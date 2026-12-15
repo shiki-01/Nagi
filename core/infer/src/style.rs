@@ -47,6 +47,7 @@ mod llama {
         slot: Mutex<Option<Loaded>>,
         max_tokens: u32,
         unload_after: Duration,
+        gpu_layers: u32,
     }
 
     impl Inner {
@@ -65,15 +66,22 @@ mod llama {
     }
 
     impl LlamaStyleBackend {
-        /// 生成の最大トークン数と、最後の使用からモデルを解放するまでの時間（0 なら解放しない）
-        pub fn new(max_tokens: u32, unload_after: Duration) -> Self {
+        /// 生成の最大トークン数、最後の使用からモデルを解放するまでの時間（0 なら解放しない）、
+        /// GPU へオフロードする層数（0 なら CPU のみ）
+        pub fn new(max_tokens: u32, unload_after: Duration, gpu_layers: u32) -> Self {
             Self {
                 inner: Arc::new(Inner {
                     slot: Mutex::new(None),
                     max_tokens: max_tokens.max(1),
                     unload_after,
+                    gpu_layers,
                 }),
             }
+        }
+
+        /// GPU へオフロードする層数（テスト・診断用）
+        pub fn gpu_layers(&self) -> u32 {
+            self.inner.gpu_layers
         }
 
         /// モデルが読み込み済みか（テスト・診断用）
@@ -94,7 +102,7 @@ mod llama {
                 // 別のモデルへ切り替えるときは、先に古い方を解放してからメモリを確保する
                 *guard = None;
                 let backend = shared_backend()?;
-                let params = LlamaModelParams::default();
+                let params = LlamaModelParams::default().with_n_gpu_layers(self.inner.gpu_layers);
                 let model = LlamaModel::load_from_file(&backend, model_path, &params)
                     .map_err(|e| InferError::ModelLoad(format!("モデルロード失敗: {e}")))?;
                 *guard = Some(Loaded {
@@ -219,11 +227,18 @@ mod tests {
     #[cfg(feature = "llama")]
     #[test]
     fn missing_model_is_a_clear_error() {
-        let b = LlamaStyleBackend::new(8, std::time::Duration::from_secs(1));
+        let b = LlamaStyleBackend::new(8, std::time::Duration::from_secs(1), 0);
         let e = b
             .generate(std::path::Path::new("/nonexistent.gguf"), "x")
             .unwrap_err();
         assert!(e.to_string().contains("見つかりません"), "{e}");
         assert!(!b.is_loaded());
+    }
+
+    #[cfg(feature = "llama")]
+    #[test]
+    fn gpu_layers_is_kept() {
+        let b = LlamaStyleBackend::new(8, std::time::Duration::ZERO, 99);
+        assert_eq!(b.gpu_layers(), 99);
     }
 }

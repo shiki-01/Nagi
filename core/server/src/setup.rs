@@ -488,6 +488,7 @@ fn load_model(
     data_dir: &Path,
     model_setting: Option<&str>,
     n_threads: usize,
+    gpu_layers: u32,
 ) -> Result<Box<dyn ConversionModel>, String> {
     use nagi_infer::llama::{LlamaModel, LlamaOptions};
     let path = match model_setting {
@@ -501,6 +502,7 @@ fn load_model(
         &path,
         LlamaOptions {
             n_threads,
+            gpu_layers,
             ..LlamaOptions::default()
         },
     )
@@ -513,6 +515,7 @@ fn load_model(
     _data_dir: &Path,
     _model: Option<&str>,
     _n_threads: usize,
+    _gpu_layers: u32,
 ) -> Result<Box<dyn ConversionModel>, String> {
     Err("このビルドは LLM 推論（feature `llama`）を含みません".to_string())
 }
@@ -585,7 +588,10 @@ pub fn build_with_loader(options: &ServerOptions, loader: Option<ModelLoader>) -
                         let dir = dir.clone();
                         let setting = config.conversion.model.clone();
                         let n_threads = config.conversion.n_threads;
-                        Box::new(move || load_model(&dir, setting.as_deref(), n_threads))
+                        let gpu_layers = config.conversion.gpu_layers;
+                        Box::new(move || {
+                            load_model(&dir, setting.as_deref(), n_threads, gpu_layers)
+                        })
                     });
                     if options.async_model_load {
                         notes.push(

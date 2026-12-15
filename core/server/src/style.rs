@@ -30,10 +30,11 @@ impl ConfiguredStyleBackend {
         std::sync::Arc::new(nagi_infer::style::LlamaStyleBackend::new(
             section.max_tokens,
             std::time::Duration::from_secs(section.unload_after_sec),
+            section.gpu_layers,
         ))
     }
 
-    /// 設定の再読み込み。生成の設定（最大トークン数・解放までの秒数）が変わったら、読み込み済みの
+    /// 設定の再読み込み。生成の設定（最大トークン数・解放までの秒数・GPU オフロード層数）が変わったら、読み込み済みの
     /// モデルは解放して作り直す
     pub fn update(&self, section: &StyleSection) {
         #[cfg(feature = "llama")]
@@ -41,6 +42,7 @@ impl ConfiguredStyleBackend {
             let old = self.read_section();
             if old.max_tokens != section.max_tokens
                 || old.unload_after_sec != section.unload_after_sec
+                || old.gpu_layers != section.gpu_layers
             {
                 *self
                     .llama
@@ -173,5 +175,22 @@ mod tests {
         assert!(!b.is_available("formalize"));
         b.update(&StyleSection::default());
         assert!(b.style_ids().is_empty());
+    }
+
+    #[test]
+    fn update_applies_gpu_layers() {
+        let mut sec = section(None);
+        let b = ConfiguredStyleBackend::new(&sec);
+        sec.gpu_layers = 99;
+        b.update(&sec);
+        assert_eq!(b.read_section().gpu_layers, 99);
+        #[cfg(feature = "llama")]
+        {
+            let llama = b.llama.read().unwrap().clone();
+            assert_eq!(llama.gpu_layers(), 99);
+            // 変わらない更新では作り直さない
+            b.update(&sec);
+            assert!(std::sync::Arc::ptr_eq(&llama, &b.llama.read().unwrap()));
+        }
     }
 }

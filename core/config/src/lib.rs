@@ -312,6 +312,9 @@ pub struct ConversionSection {
     /// 推論スレッド数。0 = 自動（`min(CPU コア数, 6)`。Light プロファイルはその半分）。
     /// 1 以上の明示指定は上限なしでそのまま使う。既定: 0。
     pub n_threads: usize,
+    /// GPU（Metal / CUDA / Vulkan 等）へオフロードするモデルの層数。0 = CPU のみ。
+    /// 99 など大きな値で全層をオフロードする（対応するビルドのみ有効）。範囲 0〜999。既定: 0。
+    pub gpu_layers: u32,
     /// モデル ID または GGUF パス。未指定 = プロファイルに従う。既定: None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -341,6 +344,7 @@ impl Default for ConversionSection {
             beam_width: None,
             num_candidates: 9,
             n_threads: 0,
+            gpu_layers: 0,
             model: None,
             use_llm: true,
             use_context: true,
@@ -1163,6 +1167,8 @@ pub struct StyleSection {
     pub unload_after_sec: u64,
     /// 生成する最大トークン数。既定: 256。
     pub max_tokens: u32,
+    /// GPU へオフロードするモデルの層数。0 = CPU のみ。範囲 0〜999。既定: 0。
+    pub gpu_layers: u32,
     /// アクションの定義。空 `id`・`{text}` の無い指示文・重複 `id` は警告のうえ無視される（[`parse`]）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<StyleActionDef>,
@@ -1174,6 +1180,7 @@ impl Default for StyleSection {
             model_path: None,
             unload_after_sec: 300,
             max_tokens: 256,
+            gpu_layers: 0,
             actions: Vec::new(),
         }
     }
@@ -1396,6 +1403,20 @@ impl Config {
             errors.push(format!(
                 "conversion.composing_chunk_len は 1 から 200 の間である必要があります: {}",
                 self.conversion.composing_chunk_len
+            ));
+        }
+
+        // gpu_layers: 0 <= gpu_layers <= 999
+        if self.conversion.gpu_layers > 999 {
+            errors.push(format!(
+                "conversion.gpu_layers は 0 から 999 の間である必要があります: {}",
+                self.conversion.gpu_layers
+            ));
+        }
+        if self.style.gpu_layers > 999 {
+            errors.push(format!(
+                "style.gpu_layers は 0 から 999 の間である必要があります: {}",
+                self.style.gpu_layers
             ));
         }
 
@@ -1657,6 +1678,7 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
             "beam_width",
             "num_candidates",
             "n_threads",
+            "gpu_layers",
             "model",
             "use_llm",
             "use_context",
@@ -1702,7 +1724,13 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
         "snippet" => &["enabled"],
         "keymap" => &["preset", "composing", "converting"],
         "update" => &["auto_check", "check_url"],
-        "style" => &["model_path", "unload_after_sec", "max_tokens", "actions"],
+        "style" => &[
+            "model_path",
+            "unload_after_sec",
+            "max_tokens",
+            "gpu_layers",
+            "actions",
+        ],
         "apps" => &[
             "code_mode",
             "chat_mode",
@@ -2147,6 +2175,38 @@ foo = 42
             errors
                 .iter()
                 .any(|e| e.contains("beam_width") && e.contains("16"))
+        );
+    }
+
+    #[test]
+    fn gpu_layers_default_parse_and_validate() {
+        let config = Config::default();
+        assert_eq!(config.conversion.gpu_layers, 0);
+        assert_eq!(config.style.gpu_layers, 0);
+        assert!(config.validate().is_empty());
+
+        let (config, issues) =
+            parse("[conversion]\ngpu_layers = 99\n[style]\ngpu_layers = 33\n").unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(config.conversion.gpu_layers, 99);
+        assert_eq!(config.style.gpu_layers, 33);
+        assert!(config.validate().is_empty());
+
+        let mut config = Config::default();
+        config.conversion.gpu_layers = 1000;
+        assert!(
+            config
+                .validate()
+                .iter()
+                .any(|e| e.contains("conversion.gpu_layers"))
+        );
+        let mut config = Config::default();
+        config.style.gpu_layers = 1000;
+        assert!(
+            config
+                .validate()
+                .iter()
+                .any(|e| e.contains("style.gpu_layers"))
         );
     }
 

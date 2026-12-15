@@ -55,7 +55,7 @@ fn main() {
             .unwrap_or(model_arg);
         println!("========================================");
         println!("MODEL: {name}");
-        let backend = LlamaStyleBackend::new(128, Duration::ZERO);
+        let backend = LlamaStyleBackend::new(128, Duration::ZERO, 0);
         let mut total_ms = 0.0f64;
         for (idx, (label, tmpl, text)) in cases.iter().enumerate() {
             let prompt = render_prompt(tmpl, text, None);
