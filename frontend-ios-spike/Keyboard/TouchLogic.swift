@@ -498,30 +498,42 @@ enum EnglishWord {
     /// 語の最大の長さ（これより長い並びは語として扱わない）
     static let maxLength = 32
 
-    static func isWordChar(_ c: Character) -> Bool {
-        (c.isASCII && c.isLetter) || c == "'" || c == "’" || c == "-"
+    static func isAsciiLetter(_ c: Character) -> Bool {
+        c.isASCII && c.isLetter
     }
 
-    /// `context`（カーソル直前のテキスト）の末尾の語。末尾が英字でなければ空（`end-`・`don'` は空）。
-    /// 先頭のアポストロフィとハイフンは語に含めない（`'hello` → `hello`）。数字が直前に付いている並び
-    /// （`abc123def` の `def`）は語として扱わない。日本語の直後の英字（`今日はmeeting`）は語として扱う
+    static func isAsciiDigit(_ c: Character) -> Bool {
+        c.isASCII && c.isNumber
+    }
+
+    static func isWordChar(_ c: Character) -> Bool {
+        isAsciiLetter(c) || c == "'" || c == "’" || c == "-"
+    }
+
+    /// `context`（カーソル直前のテキスト）の末尾の語。末尾が英字でなければ空（`end-`・`don'`・`v2` は空）。
+    /// 先頭のアポストロフィとハイフンは語に含めない（`'hello` → `hello`）。
+    /// QWERTY 上段の上フリック数字誤爆（`5he`・`h3llo`・`w9rk`）をコアの訂正へ渡すため、
+    /// 英字 2 文字以上に数字が 1〜2 文字混じった並びは語として返す（`abc123def`・`3d` は空）。
+    /// 日本語の直後の英字（`今日はmeeting`）は語として扱う
     static func current(before context: String) -> String {
         var chars: [Character] = []
         var index = context.endIndex
         while index > context.startIndex {
             let prev = context.index(before: index)
             let c = context[prev]
-            guard isWordChar(c) else {
-                if c.isASCII && c.isNumber { return "" }
-                break
-            }
+            guard isWordChar(c) || isAsciiDigit(c) else { break }
             chars.append(c)
             if chars.count > maxLength { return "" }
             index = prev
         }
-        guard let last = chars.first, last.isLetter else { return "" }
+        guard let last = chars.first, isAsciiLetter(last) else { return "" }
         var word = String(chars.reversed())
-        while let f = word.first, !f.isLetter { word.removeFirst() }
+        while let f = word.first, !isAsciiLetter(f), !isAsciiDigit(f) { word.removeFirst() }
+        let digits = word.filter(isAsciiDigit).count
+        if digits > 0 {
+            let letters = word.filter(isAsciiLetter).count
+            guard digits <= 2, letters >= 2, digits + letters == word.count else { return "" }
+        }
         return word.replacingOccurrences(of: "’", with: "'")
     }
 }

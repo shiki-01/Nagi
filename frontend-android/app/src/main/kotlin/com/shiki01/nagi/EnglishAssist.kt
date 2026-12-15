@@ -48,27 +48,35 @@ internal object EnglishWord {
 
     private fun isAsciiLetter(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z'
 
+    private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
+
     private fun isWordChar(c: Char): Boolean = isAsciiLetter(c) || c == '\'' || c == '’' || c == '-'
 
     /**
-     * [before]（カーソル直前のテキスト）の末尾の語。末尾が英字でなければ空（`end-`・`don'` は空）。
-     * 先頭のアポストロフィとハイフンは語に含めない（`'hello` → `hello`）。数字が直前に付いている並び
-     * （`abc123def` の `def`）は語として扱わない。日本語の直後の英字（`今日はmeeting`）は語として扱う
+     * [before]（カーソル直前のテキスト）の末尾の語。末尾が英字でなければ空（`end-`・`don'`・`v2` は空）。
+     * 先頭のアポストロフィとハイフンは語に含めない（`'hello` → `hello`）。
+     * QWERTY 上段の上フリック数字誤爆（`5he`・`h3llo`・`w9rk`）をコアの訂正へ渡すため、
+     * 英字 2 文字以上に数字が 1〜2 文字混じった並びは語として返す（`abc123def`・`3d` は空）。
+     * 日本語の直後の英字（`今日はmeeting`）は語として扱う
      */
     fun current(before: String): String {
         var start = before.length
         while (start > 0) {
             val c = before[start - 1]
-            if (!isWordChar(c)) {
-                if (c in '0'..'9') return ""
-                break
-            }
+            if (!isWordChar(c) && !isAsciiDigit(c)) break
             start--
             if (before.length - start > MAX_LENGTH) return ""
         }
         if (start == before.length || !isAsciiLetter(before[before.length - 1])) return ""
         var word = before.substring(start)
-        while (word.isNotEmpty() && !isAsciiLetter(word[0])) word = word.substring(1)
+        while (word.isNotEmpty() && !isAsciiLetter(word[0]) && !isAsciiDigit(word[0])) {
+            word = word.substring(1)
+        }
+        val digits = word.count(::isAsciiDigit)
+        if (digits > 0) {
+            val letters = word.count(::isAsciiLetter)
+            if (digits > 2 || letters < 2 || digits + letters != word.length) return ""
+        }
         return word.replace('’', '\'')
     }
 }
