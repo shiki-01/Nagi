@@ -166,6 +166,34 @@ jobs:
             grep -n -B2 -A6 "error:" build/xcodebuild-archive.log | head -n 120 || true
           fi
 
+      - name: アーカイブ内の PrivacyInfo と依存シンボルを検証
+        working-directory: frontend-ios-spike
+        run: |
+          APP_DIR=$(find build/Nagi.xcarchive/Products/Applications -maxdepth 1 -name '*.app' -print -quit)
+          echo "APP=$APP_DIR"
+          test -n "$APP_DIR" && test -f "$APP_DIR/PrivacyInfo.xcprivacy" || {
+            echo "::error::.app/PrivacyInfo.xcprivacy がアーカイブ内にありません"
+            exit 1
+          }
+          APPEX_DIR=$(find "$APP_DIR/PlugIns" -maxdepth 1 -name '*.appex' -print -quit)
+          echo "APPEX=$APPEX_DIR"
+          test -n "$APPEX_DIR" && test -f "$APPEX_DIR/PrivacyInfo.xcprivacy" || {
+            echo "::error::.appex/PrivacyInfo.xcprivacy がアーカイブ内にありません"
+            exit 1
+          }
+          APP_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Info.plist")
+          APPEX_EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APPEX_DIR/Info.plist")
+          for BIN in "$APP_DIR/$APP_EXEC" "$APPEX_DIR/$APPEX_EXEC"; do
+            echo "--- nm -u check: $BIN ---"
+            NM_OUT=$(nm -u "$BIN")
+            if HITS=$(printf '%s\n' "$NM_OUT" | grep -iE 'rustls|ring'); then
+              echo "::warning::rustls/ring symbols detected in $BIN:"
+              echo "$HITS"
+            else
+              echo "OK: no rustls/ring symbols in nm -u for $BIN"
+            fi
+          done
+
       - name: ExportOptions.plist を生成
         working-directory: frontend-ios-spike
         env:

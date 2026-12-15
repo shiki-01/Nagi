@@ -429,7 +429,11 @@ final class NagiInputController: IMKInputController {
         var rect = NSRect.zero
         _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
         context.retroOwner = sessionId
-        context.retroPanel.show(text: prompt, near: rect) { [weak self] in self?.acceptRetroReview() }
+        context.retroPanel.show(
+            text: prompt,
+            near: rect,
+            onAccept: { [weak self] in self?.acceptRetroReview() },
+            onDismiss: { [weak self] in self?.dismissRetroReview() })
         retroTimer?.cancel()
         retroTimer = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(RetroReviewState.lifetime * 1_000_000_000))
