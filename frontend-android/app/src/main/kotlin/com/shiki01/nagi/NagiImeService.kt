@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -146,6 +147,7 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         if (!restarting) applyFieldLayout(info)
         // 開いたレイアウト（入力欄の種類による自動選択のあと）で、直前の語の候補を出すか決める
         refreshEnglishSuggestions()
+        refreshGlideSetting()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -510,6 +512,30 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         engine.action("start_convert") { r -> apply(r, null) }
     }
 
+    override fun onStyleCancel() {
+        if (!viaCore()) return
+        engine.action("cancel") { r -> apply(r, null) }
+    }
+
+    override fun onGeometry(snapshot: LayoutGeometryBuilder.Snapshot) {
+        engine.setLayoutGeometry(snapshot)
+    }
+
+    override fun onGlide(points: List<GlideGesture.Sample>, layoutId: String) {
+        if (currentInputConnection == null || !viaCore()) return
+        // `consumed == false`（認識できない・設定オフ等）は何も反映せず、軌跡は捨てる（描画は離した時点で消えている）
+        engine.glideInput(points, layoutId) { r -> if (r != null && r.consumed) apply(r, null) }
+    }
+
+    /** 設定 `input.glide` をコアから読み、キーボードに伝える（グライドの対象判定に使う） */
+    private fun refreshGlideSetting() {
+        engine.call("get_settings") { r ->
+            val items = if (r != null) SettingsSchema.parseItems(r) else emptyList()
+            val on = items.firstOrNull { it.key == "input.glide" }?.value == true
+            keyboard?.setGlideEnabled(on)
+        }
+    }
+
     override fun onDismissNextWords() {
         if (!viaCore()) return
         engine.action("cancel") { r -> apply(r, null) }
@@ -706,6 +732,8 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         engine = if (current != null && current !== engine) current else NagiRuntime.restart(this)
         engine.onNotification = { r -> applyNotification(r) }
         lastRevision = 0 // 新しいコアの revision は 0 から数え直す
+        keyboard?.resendGeometry()
+        refreshGlideSetting()
         engine.withKeyTable { t ->
             if (t != null) {
                 keyTable = t
@@ -777,6 +805,13 @@ class NagiImeService : InputMethodService(), KeyboardListener {
     }
 
     private fun applyNotification(r: EngineResult) {
+        // スタイル変換の失敗は revision を持たない通知。進行中の表示を消して知らせる
+        r.styleError?.let {
+            styleRunning = false
+            keyboard?.setStyleRunning(false)
+            Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            if (r.preedit == null) return
+        }
         // 古い通知は捨てる（同じ revision は通す）
         if (r.revision < lastRevision) return
         lastRevision = r.revision
@@ -829,7 +864,12 @@ class NagiImeService : InputMethodService(), KeyboardListener {
 
     private var lastCandidates: Candidates? = null
 
+    /** スタイル変換の実行中か（応答・通知の `state` が `style_action` の間） */
+    private var styleRunning = false
+
     private fun updateKeyboard(r: EngineResult?) {
+        r?.state?.let { styleRunning = it == StateKind.STYLE_ACTION }
+        keyboard?.setStyleRunning(styleRunning)
         if (r?.candidates != null) lastCandidates = r.candidates
         if (!composing) lastCandidates = if (r?.candidates?.visible == true) r.candidates else lastCandidates
         // 次語候補（入力中の読みが無い状態で届く学習候補）は見た目を分け、パスワード欄では出さない

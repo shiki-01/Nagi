@@ -224,6 +224,14 @@ internal class NagiEngine(context: Context) {
     fun englishCommit(word: String, source: String) =
         call("english_commit", session().put("word", word).put("source", source))
 
+    /** キー矩形をコアへ伝える（曖昧入力・グライド入力・フリック誤爆訂正。応答は使わない） */
+    fun setLayoutGeometry(snapshot: LayoutGeometryBuilder.Snapshot, done: ((JSONObject?) -> Unit)? = null) =
+        call("set_layout_geometry", snapshot.toParams(SESSION_ID), done)
+
+    /** グライド入力の軌跡を送る。応答は `process_key` と同じ描画差分 */
+    fun glideInput(points: List<GlideGesture.Sample>, layoutId: String?, done: (EngineResult?) -> Unit) =
+        callKey("glide_input", GlideGesture.toParams(SESSION_ID, layoutId, points), done)
+
     fun reset(done: ((JSONObject?) -> Unit)? = null) = call("reset", session(), done)
 
     fun focusIn() = call("focus_in", session())

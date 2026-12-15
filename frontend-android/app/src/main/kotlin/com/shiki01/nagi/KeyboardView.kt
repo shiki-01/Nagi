@@ -28,6 +28,15 @@ import kotlin.math.max
 
 /** キーボードの操作を IME サービスに伝える */
 internal interface KeyboardListener {
+    /** スタイル変換の実行中表示の「取消」（実行中の変換をキャンセルする） */
+    fun onStyleCancel()
+
+    /** キー矩形をコアへ伝える（`set_layout_geometry`） */
+    fun onGeometry(snapshot: LayoutGeometryBuilder.Snapshot)
+
+    /** グライド入力（なぞり入力）の軌跡を送る。[layoutId] は軌跡を取ったレイアウトの識別子 */
+    fun onGlide(points: List<GlideGesture.Sample>, layoutId: String)
+
     /** QWERTY の 1 文字（かなモードならローマ字としてコアへ、英数モードなら直接入力） */
     fun onLetter(text: String)
 
@@ -240,6 +249,21 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
     private lateinit var nextWordDismissBtn: TextView
     private lateinit var pinnedBtn: TextView
     private lateinit var keyArea: LinearLayout
+    private lateinit var glideTrail: GlideTrailView
+
+    // ---- 動的フリックマップ・グライド入力（set_layout_geometry / glide_input） ----
+
+    /** 設定 `input.glide`（サービスが [setGlideEnabled] で伝える） */
+    private var glideEnabled = false
+
+    /** 直近にコアへ送ったキー矩形（同じなら送り直さない）。コアの作り直しで null に戻す */
+    private var sentGeometry: LayoutGeometryBuilder.Snapshot? = null
+
+    /** 表示中のキー矩形（グライドの当たり判定に使う）。グライド対象のレイアウトのときだけ入る */
+    private var glideGeometry: LayoutGeometryBuilder.Snapshot? = null
+    private var glideTracker: GlideTracker? = null
+    private var glideActive = false
+    private val glideLimits = GlideGesture.Limits.forDensity(context.resources.displayMetrics.density.toDouble())
     private lateinit var popup: FlickPopupView
     private lateinit var longPopup: LongPressPopupView
 
@@ -500,6 +524,11 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         addView(popup, FrameLayout.LayoutParams(MATCH, MATCH))
         longPopup = LongPressPopupView(context, colors)
         addView(longPopup, FrameLayout.LayoutParams(MATCH, MATCH))
+        glideTrail = GlideTrailView(context, AccentColor.withAlpha(colors.accent, 0x99), dp(6).toFloat())
+        addView(glideTrail, FrameLayout.LayoutParams(MATCH, MATCH))
+        keyArea.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+            if (r - l != orr - ol || b - t != ob - ot) post { sendGeometry() }
+        }
 
         buildKeyArea()
         renderCandidates()
@@ -579,6 +608,8 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         lastShiftTapAt = null
         toggleState = null
         if (::longPopup.isInitialized) longPopup.hide()
+        resetGlide()
+        glideGeometry = null
         val l = resolveLayout()
         current = l
         if (l != null) {
@@ -592,6 +623,53 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
             }
         }
         renderLabels()
+        // 大きさが変わらない組み立て直し（レイアウト切替・Shift 等）では layout change が来ないので、測り終えてから送る
+        post { sendGeometry() }
+    }
+
+    /** 設定 `input.glide` を反映する。変わったら矩形の扱い（グライドの対象か）を更新する */
+    fun setGlideEnabled(enabled: Boolean) {
+        if (glideEnabled == enabled) return
+        glideEnabled = enabled
+        sendGeometry()
+    }
+
+    /** コアを作り直した（矩形が失われた）あとに、表示中のキー矩形を送り直す */
+    fun resendGeometry() {
+        sentGeometry = null
+        sendGeometry()
+    }
+
+    /**
+     * 描画済みのキーの矩形を測り、コアへ伝える（`set_layout_geometry`）。前回と同じなら送らない。
+     * 英字キーが 10 個に満たないレイアウト（12 キー・数字・絵文字）は送らない（iOS と同じ）
+     */
+    private fun sendGeometry() {
+        val l = current
+        if (l == null || keyArea.width <= 0 || keyArea.height <= 0) {
+            glideGeometry = null
+            return
+        }
+        val bounds = HashMap<String, LayoutGeometryBuilder.Bounds>()
+        for (b in bindings) {
+            val face = b.face
+            if (face.width <= 0 || face.height <= 0) continue
+            var x = 0.0
+            var y = 0.0
+            var v: View = face
+            while (v !== keyArea) {
+                x += v.left
+                y += v.top
+                v = v.parent as? View ?: break
+            }
+            if (v !== keyArea) continue
+            bounds[b.key.id] = LayoutGeometryBuilder.Bounds(x, y, face.width.toDouble(), face.height.toDouble())
+        }
+        val snap = LayoutGeometryBuilder.snapshot(l, bounds, keyArea.width.toDouble(), keyArea.height.toDouble())
+        glideGeometry = if (snap != null && LayoutGeometryBuilder.supportsGlide(l)) snap else null
+        if (snap == null || snap == sentGeometry) return
+        sentGeometry = snap
+        listener.onGeometry(snap)
     }
 
     /** 表示するレイアウトを決める。明示指定 → かな / 英字の割り当て → そのモードの既定。どれも読めなければ null（組み込み） */
@@ -690,6 +768,72 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         bindings.add(binding)
     }
 
+    private val glideLoc = IntArray(2)
+
+    /**
+     * 英字キーに触れているストロークの軌跡を集め、なぞりになったら true を返す（以後そのストロークの
+     * タップ・長押し・フリックは呼び出し側が取り消し、指を離すと `glide_input` を送る）。
+     * 対象外（設定オフ・グライド対象でないレイアウト・長押しポップアップ表示中）は常に false。
+     * [blocked] が true のストロークは、なぞりの判定に入らない
+     */
+    private fun glideTouch(ev: MotionEvent, blocked: Boolean): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                resetGlide()
+                val g = glideGeometry ?: return false
+                if (!glideEnabled) return false
+                glideTracker = GlideTracker(g.keys, g.width, g.height, glideLimits)
+                glideTrail.getLocationOnScreen(glideLoc)
+                val trailX = glideLoc[0]
+                val trailY = glideLoc[1]
+                keyArea.getLocationOnScreen(glideLoc)
+                glideTrail.setOrigin((glideLoc[0] - trailX).toFloat(), (glideLoc[1] - trailY).toFloat())
+                glideAdd(ev)
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val t = glideTracker ?: return false
+                if (blocked && !glideActive) {
+                    resetGlide()
+                    return false
+                }
+                if (glideAdd(ev)) glideActive = true
+                if (glideActive) glideTrail.setTrail(t.trail)
+                return glideActive
+            }
+            MotionEvent.ACTION_UP -> {
+                val t = glideTracker ?: return false
+                val wasGlide = glideActive
+                if (wasGlide) {
+                    glideAdd(ev)
+                    val pts = t.finish()
+                    val id = glideGeometry?.layoutId
+                    if (pts != null && pts.isNotEmpty() && id != null) listener.onGlide(pts, id)
+                }
+                resetGlide()
+                return wasGlide
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                resetGlide()
+                return false
+            }
+        }
+        return glideActive
+    }
+
+    /** キー領域のローカル座標にして追跡器に渡す。このときなぞりと判定されたら true */
+    private fun glideAdd(ev: MotionEvent): Boolean {
+        val t = glideTracker ?: return false
+        keyArea.getLocationOnScreen(glideLoc)
+        return t.add((ev.rawX - glideLoc[0]).toDouble(), (ev.rawY - glideLoc[1]).toDouble(), ev.eventTime.toDouble())
+    }
+
+    private fun resetGlide() {
+        glideTracker = null
+        glideActive = false
+        if (::glideTrail.isInitialized) glideTrail.clear()
+    }
+
     private fun describe(b: KeyBinding): String =
         KeyDescriptions.forKey(b.key, b.flickDef, composing, kanaMode, enterOverride, shiftState)
 
@@ -742,6 +886,14 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
             longPopup.show(keyRect, items.map { it.label })
         }
         face.setOnTouchListener { view, ev ->
+            if (glideTouch(ev, blocked = longShown)) {
+                // なぞり入力になったら、このキーのタップ・長押しは取り消す
+                uiHandler.removeCallbacks(longRun)
+                longPopup.hide()
+                face.showPressed(false)
+                tapCancelled = true
+                return@setOnTouchListener true
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.x
@@ -795,6 +947,12 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         var downY = 0f
         var keyRect = RectF()
         face.setOnTouchListener { view, ev ->
+            if (glideTouch(ev, blocked = false)) {
+                // なぞり入力になったら、このキーのフリックは取り消す
+                popup.hide()
+                face.showPressed(false)
+                return@setOnTouchListener true
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.x
@@ -1572,9 +1730,46 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         return sb
     }
 
+    /** スタイル変換の実行中か（候補バーに「スタイル変換中…」と取消ボタンを出す） */
+    private var styleRunning = false
+
+    fun setStyleRunning(running: Boolean) {
+        if (styleRunning == running) return
+        styleRunning = running
+        renderCandidates()
+    }
+
+    private fun renderStyleIndicator() {
+        val label = TextView(context)
+        label.text = "スタイル変換中…"
+        label.textSize = 16f
+        label.setTextColor(colors.subFg)
+        label.gravity = Gravity.CENTER_VERTICAL
+        label.setPadding(dp(14), 0, dp(14), 0)
+        label.contentDescription = "スタイル変換中"
+        candBar.addView(label, lp(WRAP, MATCH))
+        val cancel = TextView(context)
+        cancel.text = "取消"
+        cancel.textSize = 16f
+        cancel.setTextColor(colors.accent)
+        cancel.gravity = Gravity.CENTER
+        cancel.setPadding(dp(14), 0, dp(14), 0)
+        cancel.contentDescription = "スタイル変換を取り消す"
+        cancel.setOnClickListener { listener.onStyleCancel() }
+        candBar.addView(cancel, lp(WRAP, MATCH))
+    }
+
     private fun renderCandidates() {
         closeGrid()
         candBar.removeAllViews()
+        if (styleRunning) {
+            renderStyleIndicator()
+            candScroll.scrollTo(0, 0)
+            expandBtn.visibility = View.GONE
+            nextWordDismissBtn.visibility = View.GONE
+            renderToolbar()
+            return
+        }
         val nextWord = bar.kind == CandidateKind.NEXT_WORD
         val pinned = bar.pinned
         var selView: View? = null

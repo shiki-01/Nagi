@@ -241,6 +241,7 @@ jobs:
       - name: 更新マニフェスト（latest.json）を署名して生成
         env:
           NAGI_UPDATE_SIGNING_KEY: ${{ secrets.NAGI_UPDATE_SIGNING_KEY }}
+          DICT_DATA_VERSION: "2026.12.1"
         run: |
           if [ -z "${NAGI_UPDATE_SIGNING_KEY}" ]; then
             echo "::warning::NAGI_UPDATE_SIGNING_KEY が未登録のため、更新マニフェスト（latest.json）の署名をスキップします"
@@ -254,6 +255,22 @@ jobs:
             --download-url "${base}/download/${tag}/nagi-${VERSION_NAME}.apk" \
             --notes-url "${base}/tag/${tag}" \
             --out ../dist/latest.json)
+
+          # 辞書（nagi-dict.bin）を Release に添付し、latest.json の data_assets に組み込む（本体を出さずに辞書だけ更新できる）。
+          # DICT_DATA_VERSION は辞書の中身を変えたときに上げる（アプリは記録した版より新しいときだけ取得する）
+          dict_version="${DICT_DATA_VERSION}"
+          dict_file="dist/nagi-dict-${dict_version}.bin"
+          cp data/dict/nagi-dict.bin "${dict_file}"
+          (cd core && cargo xtask sign-update \
+            --file "../${dict_file}" \
+            --version "${dict_version}" \
+            --download-url "${base}/download/${tag}/nagi-dict-${dict_version}.bin" \
+            --out ../dist/dict-signed.json)
+          bash frontend-android/scripts/add-data-assets.sh \
+            dist/latest.json dist/dict-signed.json \
+            dict "${dict_version}" "${base}/download/${tag}/nagi-dict-${dict_version}.bin" \
+            "0.1.0" "dict/nagi-dict.bin"
+          rm -f dist/dict-signed.json
           cat dist/latest.json
 
       - uses: actions/upload-artifact@v4

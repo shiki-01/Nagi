@@ -32,7 +32,7 @@ internal data class SettingDef(
 /** 設定スキーマの解釈と `update_settings` の組み立て。android.* に依存しない（org.json のみ） */
 internal object SettingsSchema {
     /** "ios" 専用でも Android で意味が通る項目 */
-    private val IOS_KEYS_FOR_ANDROID = setOf("input.dakuten_cycle")
+    private val IOS_KEYS_FOR_ANDROID = setOf("input.dakuten_cycle", "input.glide")
 
     /**
      * 汎用フォームには出さない項目。

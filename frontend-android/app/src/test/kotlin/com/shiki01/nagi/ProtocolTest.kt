@@ -169,4 +169,19 @@ class ProtocolTest {
         assertTrue(Protocol.parseEnglishSuggest(JSONObject("{}"))!!.suggestions.isEmpty())
         assertNull(Protocol.parseEnglishSuggest(null))
     }
+
+    @Test
+    fun glide出所とstateとstyle_errorを読む() {
+        assertEquals(CandSource.GLIDE, CandSource.fromJson("glide"))
+        assertEquals(CandSource.UNKNOWN, CandSource.fromJson("zzz"))
+        assertEquals(StateKind.STYLE_ACTION, StateKind.fromJson("style_action"))
+        assertEquals(StateKind.UNKNOWN, StateKind.fromJson("future_state"))
+        val r = Protocol.parseResult(JSONObject("""{"consumed":true,"state":"style_action","revision":3}"""))!!
+        assertEquals(StateKind.STYLE_ACTION, r.state)
+        assertNull(Protocol.parseResult(JSONObject("""{"consumed":true,"revision":4}"""))!!.state)
+        val e = Protocol.parseNotification("notify", JSONObject("""{"level":"error","code":"style_error","message":"失敗"}"""))!!
+        assertEquals("失敗", e.styleError)
+        assertFalse(e.consumed)
+        assertNull(Protocol.parseNotification("notify", JSONObject("""{"level":"info","message":"x"}""")))
+    }
 }

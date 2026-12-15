@@ -38,6 +38,7 @@ internal enum class CandSource(val json: String) {
     KANA("kana"),
     REWRITER("rewriter"),
     FUZZY("fuzzy"),
+    GLIDE("glide"),
     UNKNOWN("?"),
     ;
 
@@ -66,6 +67,26 @@ internal data class Candidates(
 )
 
 /**
+ * エンジンの状態（コアの `StateKind`）。応答や通知に `state` が含まれるときだけ読む（含まれなければ null のまま）。
+ * 知らない値は [UNKNOWN]
+ */
+internal enum class StateKind(val json: String) {
+    DIRECT("direct"),
+    COMPOSING("composing"),
+    CONVERTING("converting"),
+    RANGE_SELECTING("range_selecting"),
+
+    /** スタイル変換の実行中（キャンセル可能） */
+    STYLE_ACTION("style_action"),
+    UNKNOWN("?"),
+    ;
+
+    companion object {
+        fun fromJson(s: String?): StateKind = values().firstOrNull { it.json == s } ?: UNKNOWN
+    }
+}
+
+/**
  * コアの描画差分（`ProcessKeyResult`）。`preedit` / `candidates` が null のときは「変化なし」。
  * 非同期通知（`update_preedit` / `update_candidates`）も同じ型にして扱う。
  */
@@ -80,6 +101,10 @@ internal data class EngineResult(
     val mode: String? = null,
     /** 選択中のテキストの再変換を求められた（フロントが選択を取って `reconvert` を送る） */
     val reconvertSelection: Boolean = false,
+    /** スタイル変換の失敗（通知 `notify` の `style_error`）のメッセージ。なければ null */
+    val styleError: String? = null,
+    /** エンジンの状態。応答に含まれないときは null（直前の状態のまま） */
+    val state: StateKind? = null,
 ) {
     /**
      * 続けて返った [next] を重ねた結果。preedit / candidates は変化したときだけ入るので、
@@ -94,6 +119,8 @@ internal data class EngineResult(
         revision = maxOf(revision, next.revision),
         mode = next.mode ?: mode,
         reconvertSelection = reconvertSelection || next.reconvertSelection,
+        styleError = next.styleError ?: styleError,
+        state = next.state ?: state,
     )
 }
 
@@ -214,6 +241,7 @@ internal object Protocol {
             revision = o.optInt("revision", 0),
             mode = if (o.has("mode") && !o.isNull("mode")) o.optString("mode") else null,
             reconvertSelection = o.optBoolean("reconvert_selection", false),
+            state = if (o.has("state") && !o.isNull("state")) StateKind.fromJson(o.optString("state")) else null,
         )
     }
 
@@ -231,6 +259,13 @@ internal object Protocol {
                 candidates = parseCandidates(params.optJSONObject("candidates")),
                 revision = params.optInt("revision", 0),
             )
+            // スタイル変換の失敗。他の `notify`（警告・情報）は表示しない
+            "notify" ->
+                if (params.optString("code") == "style_error") {
+                    EngineResult(consumed = false, styleError = params.optString("message").ifEmpty { "スタイル変換に失敗しました" })
+                } else {
+                    null
+                }
             else -> null
         }
     }
