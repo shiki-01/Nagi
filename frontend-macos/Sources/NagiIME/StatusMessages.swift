@@ -68,6 +68,17 @@ public enum StatusMessages {
         return "取り込めませんでした"
     }
 
+    /// 設定画面の操作（キー割当・ユーザー辞書・抑制語）に失敗したときの文言。コアが理由を返していれば添える
+    public static func operationFailure(_ action: String, _ error: Error) -> String {
+        if case NagiClientError.rpc(_, let message) = error {
+            return "\(action)できませんでした: \(message)"
+        }
+        if case NagiClientError.notConnected = error {
+            return "\(action)できませんでした: エンジンに接続していません"
+        }
+        return "\(action)できませんでした"
+    }
+
     /// 状態を取得できなかったときの行
     public static let unavailable = "変換エンジンに接続していません"
 }

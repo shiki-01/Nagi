@@ -432,6 +432,125 @@ public final class EngineSupervisor: @unchecked Sendable {
             RpcMethod.clearLearning, params: EmptyParams())
     }
 
+    // MARK: キー割当（編集後はコアが config.toml へ書き込みホットリロードするため、長めのタイムアウトで待つ）
+
+    /// 有効なキー割当の一覧。`preset` を指定するとそのプリセットに切り替えたときの一覧
+    public func getKeymap(preset: String? = nil) async throws -> GetKeymapResult {
+        try await connectedClient().request(
+            RpcMethod.getKeymap, params: GetKeymapParams(preset: preset),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// キーに Action を割り当てる。`action` が nil ならそのキーの利用者の上書きを解除する
+    public func setKeymap(context: KeymapContext, key: String, action: String?) async throws
+        -> EditKeymapResult
+    {
+        try await connectedClient().request(
+            RpcMethod.setKeymap, params: SetKeymapParams(context: context, key: key, action: action),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// キーの付け替え（`config.toml` への書き込みは 1 回）
+    public func replaceKeymap(_ params: ReplaceKeymapParams) async throws -> EditKeymapResult {
+        try await connectedClient().request(
+            RpcMethod.replaceKeymap, params: params, timeout: configuration.initializeTimeout)
+    }
+
+    public func resetKeymap(scope: KeymapResetScope, context: KeymapContext? = nil) async throws
+        -> EditKeymapResult
+    {
+        try await connectedClient().request(
+            RpcMethod.resetKeymap, params: ResetKeymapParams(scope: scope, context: context),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// 利用者の上書きを `[keymap.*]` の TOML 断片で返す
+    public func exportKeymap() async throws -> ExportKeymapResult {
+        try await connectedClient().request(
+            RpcMethod.exportKeymap, params: EmptyParams(), timeout: configuration.initializeTimeout)
+    }
+
+    /// TOML 断片を取り込む。`merge` が false（既定）なら既存の上書きを置き換える
+    public func importKeymap(toml: String, merge: Bool = false) async throws -> EditKeymapResult {
+        try await connectedClient().request(
+            RpcMethod.importKeymap, params: ImportKeymapParams(toml: toml, merge: merge),
+            timeout: configuration.initializeTimeout)
+    }
+
+    // MARK: ユーザー辞書
+
+    public func listUserDict(_ params: ListUserDictParams) async throws -> ListUserDictResult {
+        try await connectedClient().request(
+            RpcMethod.listUserDict, params: params, timeout: configuration.initializeTimeout)
+    }
+
+    public func addUserDictEntry(_ entry: UserDictEntry, onDuplicate: UserDictDuplicate? = nil)
+        async throws -> AddUserDictEntryResult
+    {
+        try await connectedClient().request(
+            RpcMethod.addUserDictEntry,
+            params: AddUserDictEntryParams(entry: entry, on_duplicate: onDuplicate),
+            timeout: configuration.initializeTimeout)
+    }
+
+    public func updateUserDictEntry(target: UserDictKey, entry: UserDictEntry) async throws {
+        let _: EmptyResult = try await connectedClient().request(
+            RpcMethod.updateUserDictEntry,
+            params: UpdateUserDictEntryParams(target: target, entry: entry),
+            timeout: configuration.initializeTimeout)
+    }
+
+    public func removeUserDictEntries(_ items: [UserDictKey]) async throws
+        -> RemoveUserDictEntriesResult
+    {
+        try await connectedClient().request(
+            RpcMethod.removeUserDictEntries, params: RemoveUserDictEntriesParams(items: items),
+            timeout: configuration.initializeTimeout)
+    }
+
+    /// 登録語を Mozc TSV（UTF-8）で返す
+    public func exportUserDict() async throws -> ExportUserDictResult {
+        try await connectedClient().request(
+            RpcMethod.exportUserDict, params: EmptyParams(), timeout: configuration.initializeTimeout)
+    }
+
+    // MARK: 学習・抑制語
+
+    /// 学習の件数と最終保存時刻（入力内容は含まない）
+    public func getLearningStats() async throws -> GetLearningStatsResult {
+        try await connectedClient().request(RpcMethod.getLearningStats, params: EmptyParams())
+    }
+
+    public func listSuppressed() async throws -> ListSuppressedResult {
+        try await connectedClient().request(RpcMethod.listSuppressed, params: EmptyParams())
+    }
+
+    public func suppressCandidate(reading: String, surface: String) async throws {
+        let _: EmptyResult = try await connectedClient().request(
+            RpcMethod.suppressCandidate,
+            params: SuppressCandidateParams(reading: reading, surface: surface),
+            timeout: configuration.initializeTimeout)
+    }
+
+    public func unsuppressCandidate(reading: String, surface: String) async throws {
+        let _: EmptyResult = try await connectedClient().request(
+            RpcMethod.unsuppressCandidate,
+            params: SuppressCandidateParams(reading: reading, surface: surface),
+            timeout: configuration.initializeTimeout)
+    }
+
+    // MARK: バックアップ
+
+    public func exportBackup(include: [BackupItem]) async throws -> ExportBackupResult {
+        try await connectedClient().request(
+            RpcMethod.exportBackup, params: ExportBackupParams(include: include),
+            timeout: configuration.initializeTimeout)
+    }
+
+    public func listBackups() async throws -> ListBackupsResult {
+        try await connectedClient().request(RpcMethod.listBackups, params: EmptyParams())
+    }
+
     public func ping() async throws {
         let _: EmptyResult = try await connectedClient().request(RpcMethod.ping, params: EmptyParams())
     }

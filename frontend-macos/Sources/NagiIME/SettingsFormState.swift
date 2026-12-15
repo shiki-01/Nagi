@@ -53,9 +53,10 @@ public struct SettingsFormState {
 
     // MARK: 表示用の整理
 
+    /// 表示するグループ。iOS 専用の項目（`platforms == .ios`）は macOS では出さない
     public var groups: [Group] {
         var result: [Group] = []
-        for item in items {
+        for item in items where item.platforms != .ios {
             if let last = result.last, last.title == item.group {
                 result[result.count - 1] = Group(title: last.title, items: last.items + [item])
             } else {

@@ -152,3 +152,19 @@ final class SettingsFormStateTests: XCTestCase {
         XCTAssertTrue(s.hasStagedChanges)
     }
 }
+
+extension SettingsFormStateTests {
+    func testGroupsExcludeIosOnlyItems() {
+        func make(_ key: String, _ platforms: SettingPlatforms) -> SettingItem {
+            SettingItem(
+                key: key, group: "入力", label: key, description: "", kind: .bool, value: .bool(true),
+                default: .bool(true), explicit: false, requires_restart: false, level: .detail,
+                platforms: platforms)
+        }
+        var state = SettingsFormState()
+        state.apply(
+            snapshot: SettingsSnapshot(
+                items: [make("a", .desktop), make("b", .ios), make("c", .both)], error: nil))
+        XCTAssertEqual(state.groups.flatMap { $0.items.map(\.key) }, ["a", "c"])
+    }
+}
