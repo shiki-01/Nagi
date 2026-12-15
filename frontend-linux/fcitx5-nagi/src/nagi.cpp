@@ -110,9 +110,17 @@ fcitx::InputContext *NagiEngine::findContext(const std::string &session) const {
 }
 
 void NagiEngine::watchBridge() {
-    if (io_ || !bridge_.running()) {
+    if (!bridge_.running()) {
+        io_.reset();
         return;
     }
+    if (io_ && ioGeneration_ != bridge_.generation()) {
+        io_.reset(); // 再起動前の（閉じた）fd を握っている
+    }
+    if (io_) {
+        return;
+    }
+    ioGeneration_ = bridge_.generation();
     io_ = instance_->eventLoop().addIOEvent(
         bridge_.fd(), fcitx::IOEventFlag::In,
         [this](fcitx::EventSource *, int, fcitx::IOEventFlags) {
@@ -176,6 +184,7 @@ void NagiEngine::sendContext(fcitx::InputContext *ic, bool withSurrounding) {
                 ",\"cursor\":" + std::to_string(ic->surroundingText().cursor());
     }
     bridge_.post(body);
+    watchBridge(); // 送信失敗でブリッジが停止していたら監視も外す
 }
 
 void NagiEngine::activate(const fcitx::InputMethodEntry &,
@@ -397,6 +406,9 @@ void NagiEngine::showMessage(const json::Value &ev) {
         return;
     }
     std::string code = ev["code"].str();
+    if (code == "style_pending" || code == "style_done") {
+        messageTimer_.reset(); // 古いタイマーに表示を消されないようにする
+    }
     if (code == "style_done") {
         ic->inputPanel().setAuxUp(fcitx::Text(""));
         ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);

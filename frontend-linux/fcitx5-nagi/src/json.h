@@ -2,6 +2,7 @@
 // nagi-linux-bridge との改行区切り JSON の読み取り（parse）と、文字列の書き出し（quote）だけを行う。
 #pragma once
 
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -139,13 +140,44 @@ private:
     }
 
     bool parseNumber(Value &out) {
-        const char *begin = s_.c_str() + pos_;
-        char *end = nullptr;
-        double d = std::strtod(begin, &end);
-        if (end == begin) {
+        // JSON の数値文法を ASCII で切り出し、ロケール非依存の from_chars で変換する
+        size_t i = pos_;
+        auto digits = [&]() {
+            size_t start = i;
+            while (i < s_.size() && s_[i] >= '0' && s_[i] <= '9') {
+                ++i;
+            }
+            return i > start;
+        };
+        if (i < s_.size() && s_[i] == '-') {
+            ++i;
+        }
+        if (i < s_.size() && s_[i] == '0') {
+            ++i;
+        } else if (!digits()) {
             return false;
         }
-        pos_ += static_cast<size_t>(end - begin);
+        if (i < s_.size() && s_[i] == '.') {
+            ++i;
+            if (!digits()) {
+                return false;
+            }
+        }
+        if (i < s_.size() && (s_[i] == 'e' || s_[i] == 'E')) {
+            ++i;
+            if (i < s_.size() && (s_[i] == '+' || s_[i] == '-')) {
+                ++i;
+            }
+            if (!digits()) {
+                return false;
+            }
+        }
+        double d = 0;
+        auto res = std::from_chars(s_.data() + pos_, s_.data() + i, d);
+        if (res.ec == std::errc::invalid_argument || res.ptr != s_.data() + i) {
+            return false;
+        }
+        pos_ = i;
         out.type = Value::Type::Number;
         out.numberValue = d;
         return true;
@@ -265,14 +297,20 @@ private:
                 if (!hex4(cp)) {
                     return false;
                 }
-                if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 1 < s_.size() &&
-                    s_[pos_] == '\\' && s_[pos_ + 1] == 'u') {
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    // 上位サロゲートは下位とのペアが必須
+                    if (pos_ + 1 >= s_.size() || s_[pos_] != '\\' ||
+                        s_[pos_ + 1] != 'u') {
+                        return false;
+                    }
                     pos_ += 2;
                     uint32_t low = 0;
                     if (!hex4(low) || low < 0xDC00 || low > 0xDFFF) {
                         return false;
                     }
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    return false; // 孤立した下位サロゲート
                 }
                 appendUtf8(out, cp);
                 break;

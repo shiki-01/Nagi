@@ -1,5 +1,6 @@
 #include "../src/json.h"
 
+#include <clocale>
 #include <cstdio>
 #include <cstdlib>
 
@@ -45,7 +46,25 @@ int main() {
     CHECK(!parse("{").has_value());
     CHECK(!parse(R"({"a":1,})").has_value());
     CHECK(!parse(R"({"a":1} x)").has_value());
-    CHECK(!parse(R"("\ud83d")").has_value() || true); // 孤立サロゲートは寛容でも可
+    // 孤立サロゲートは不正な UTF-8 になるので拒否
+    CHECK(!parse(R"("\ud83d")").has_value());
+    CHECK(!parse(R"("\ud83dx")").has_value());
+    CHECK(!parse(R"("\ude00")").has_value());
+    CHECK(!parse(R"("\ud83d\u0041")").has_value());
+    // 数値はロケール非依存（カンマ小数のロケールでも "1.5" を読める）
+    for (const char *loc : {"de_DE.UTF-8", "fr_FR.UTF-8", "ja_JP.UTF-8"}) {
+        if (std::setlocale(LC_NUMERIC, loc)) {
+            break;
+        }
+    }
+    auto num = parse("[1.5,-0.25,1e2,0]");
+    CHECK(num && num->at(0).numberValue == 1.5 && num->at(1).numberValue == -0.25 &&
+          num->at(2).numberValue == 100.0 && num->at(3).numberValue == 0.0);
+    CHECK(!parse("01").has_value());
+    CHECK(!parse("1.").has_value());
+    CHECK(!parse("-").has_value());
+    CHECK(!parse("1e").has_value());
+    std::setlocale(LC_NUMERIC, "C");
     CHECK(!parse(R"("abc)").has_value());
     CHECK(!parse("tru").has_value());
     std::string deep(200, '[');

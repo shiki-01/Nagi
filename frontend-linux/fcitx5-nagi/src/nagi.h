@@ -60,6 +60,7 @@ private:
     fcitx::Instance *instance_;
     Bridge bridge_;
     std::unique_ptr<fcitx::EventSourceIO> io_;
+    unsigned ioGeneration_ = 0;
     std::unique_ptr<fcitx::EventSourceTime> messageTimer_;
     std::unique_ptr<fcitx::EventSourceTime> flushTimer_;
     // セッション（IC）ごとに最後にフォーカスを送ったブリッジの世代

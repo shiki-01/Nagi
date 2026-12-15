@@ -392,12 +392,19 @@ impl<L: Link> Engine<L> {
 
     /// 再起動後に、保持した preedit・コンテキスト・フォーカスを戻す
     fn restore_state(&mut self) {
+        // 途中で切断したら（`fail` 済み）残りは送らない。続けると失敗回数を水増しする
         for p in self.store.restore_params() {
             let _ = self.call(method::RESTORE_SESSION, to_value(&p), CALL_TIMEOUT);
+            if !self.connected {
+                return;
+            }
         }
         let contexts: Vec<_> = self.contexts.values().cloned().collect();
         for c in contexts {
             self.notify_engine(method::SET_CONTEXT, to_value(&c));
+            if !self.connected {
+                return;
+            }
         }
         if let Some(s) = self.focused.clone() {
             let _ = self.call(method::FOCUS_IN, session_params(&s), CALL_TIMEOUT);
@@ -817,6 +824,40 @@ mod tests {
         assert_eq!(restore["params"]["segments"][0]["reading"], "かな");
         assert_eq!(restore["params"]["cursor"], 2);
         assert_eq!(e.link_mut().sent[2]["params"]["app_id"], "kate");
+    }
+
+    #[test]
+    fn restore_failure_stops_replay_and_counts_one_failure() {
+        let mut e = engine();
+        e.handle(req(r#"{"id":1,"cmd":"focus_in","session":"s"}"#));
+        e.handle(req(
+            r#"{"id":2,"cmd":"set_context","session":"s","app_id":"kate"}"#,
+        ));
+        e.link_mut().replies.insert(
+            "process_key".into(),
+            json!({"consumed": true, "revision": 1,
+                "preedit": preedit_json("かな", "かな", "かな", 2)}),
+        );
+        e.handle(key(3, 0x61));
+        e.link_mut().crash_next_call = true;
+        e.handle(key(4, 0x62));
+        assert_eq!(e.attempts, 1);
+        // 再接続の復元中（restore_session）に再び落ちる
+        e.link_mut().now += Duration::from_secs(1);
+        e.link_mut().crash_next_call = true;
+        e.link_mut().sent.clear();
+        e.drain();
+        e.handle(key(5, 0x63));
+        assert_eq!(e.link_mut().methods(), ["initialize", "restore_session"]);
+        assert_eq!(e.attempts, 2);
+        assert!(!e.connected);
+        assert!(matches!(
+            e.drain().last(),
+            Some(Event::Result {
+                consumed: false,
+                ..
+            })
+        ));
     }
 
     #[test]

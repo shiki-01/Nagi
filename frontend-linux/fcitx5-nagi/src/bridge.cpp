@@ -29,6 +29,43 @@ long long monotonicMs() {
     return static_cast<long long>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
 
+bool exited(pid_t pid) {
+    for (;;) {
+        pid_t r = waitpid(pid, nullptr, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) {
+            return true; // 回収済み、または子ではない
+        }
+        if (r == 0) {
+            return false;
+        }
+    }
+}
+
+bool exitedWithin(pid_t pid, int ms) {
+    for (int waited = 0; waited <= ms; waited += 10) {
+        if (exited(pid)) {
+            return true;
+        }
+        usleep(10 * 1000);
+    }
+    return false;
+}
+
+// fd を閉じた後の子プロセスの回収。EOF で自分から終了するのを少し待ち、
+// 終わらなければ SIGTERM → SIGKILL の順で止めて、ゾンビを残さない
+void reap(pid_t pid) {
+    if (exitedWithin(pid, 200)) {
+        return;
+    }
+    kill(pid, SIGTERM);
+    if (exitedWithin(pid, 500)) {
+        return;
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+    }
+}
+
 bool executable(const std::string &path) {
     return !path.empty() && access(path.c_str(), X_OK) == 0;
 }
@@ -101,7 +138,7 @@ void Bridge::stop() {
         fd_ = -1;
     }
     if (pid_ > 0) {
-        waitpid(pid_, nullptr, WNOHANG);
+        reap(pid_);
         pid_ = -1;
     }
     buffer_.clear();

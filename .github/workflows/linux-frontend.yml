@@ -53,7 +53,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Install into a staging dir and check files
         run: |
-          cmake --install build --prefix "$PWD/stage"
+          DESTDIR="$PWD/stage" cmake --install build
           find stage -type f | sort
           test -n "$(find stage -name nagi.so)"
           test -n "$(find stage -path '*/addon/nagi.conf')"
