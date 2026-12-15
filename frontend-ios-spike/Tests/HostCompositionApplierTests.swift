@@ -390,8 +390,9 @@ final class HostCompositionApplierTests: XCTestCase {
     func testDivergenceDetectsEmptiedHost() {
         XCTAssertTrue(evaluate(before: "", hasText: false).isDiverged)
         XCTAssertTrue(evaluate(before: nil, hasText: false).isDiverged)
-        XCTAssertTrue(evaluate(before: "", hasText: true).isDiverged)
-        XCTAssertTrue(evaluate(marked: "わたし", before: "こんにちは", hasText: true).isDiverged)
+        // 本文が残っている（hasText=true）なら、文脈が食い違って見えても破棄しない
+        XCTAssertFalse(evaluate(before: "", hasText: true).isDiverged)
+        XCTAssertFalse(evaluate(marked: "わたし", before: "こんにちは", hasText: true).isDiverged)
     }
 
     func testDivergenceConsistentCases() {
@@ -407,8 +408,10 @@ final class HostCompositionApplierTests: XCTestCase {
         // 反映待ち・自分の操作の直後・文脈が取れない・キャレットが先頭では破棄しない
         XCTAssertEqual(evaluate(before: "", hasText: false, pending: true), .undecidable("pending"))
         XCTAssertEqual(evaluate(before: "", hasText: false, since: 0.05), .undecidable("grace"))
-        XCTAssertEqual(evaluate(before: nil, hasText: nil), .undecidable("before=nil"))
-        XCTAssertEqual(evaluate(before: nil, hasText: true), .undecidable("before=nil"))
+        XCTAssertEqual(evaluate(before: nil, hasText: nil), .undecidable("hasText=nil"))
+        XCTAssertEqual(evaluate(before: "", hasText: nil), .undecidable("hasText=nil"))
+        XCTAssertEqual(evaluate(before: nil, hasText: true), .undecidable("hasText=true before=nil"))
+        XCTAssertEqual(evaluate(before: "", hasText: true), .undecidable("hasText=true before does not end with shownMarked"))
         XCTAssertEqual(evaluate(marked: "き", cursor: 0, before: "", hasText: true), .undecidable("caret at start"))
         // 変換中が無ければ常に矛盾しない
         XCTAssertEqual(evaluate(marked: "", before: "", hasText: false), .consistent)
@@ -472,6 +475,39 @@ final class HostCompositionApplierTests: XCTestCase {
         host.hasTextOverride = .some(nil)
         XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
         XCTAssertEqual(applier.shownMarked, "w")
+    }
+
+    /// 回帰（Build 86）: 長い未確定文字列の入力中、文脈が空・マーク抜き・切り詰め・古い値でも破棄しない
+    func testLongCompositionIsNeverDiscardedWhenHostHasText() {
+        let long = String(repeating: "きょうはいいてんきですね", count: 3) // 36 文字
+        let contexts = ["", "前の文章。", String(long.prefix(10)), "ふるいぶんしょう"]
+        for context in contexts {
+            let host = TextViewHost(initialText: "前文")
+            let applier = makeApplier(host, method: .insert)
+            applier.setMarked(long, cursor: long.utf16.count)
+            let textBefore = host.text
+            host.contextOverride = .some(context)
+            host.hasTextOverride = .some(true)
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later), "context=\(context)")
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange", now: later), "context=\(context)")
+            XCTAssertEqual(applier.shownMarked, long)
+            XCTAssertEqual(host.text, textBefore)
+            XCTAssertEqual(host.markedString, long)
+        }
+    }
+
+    /// Discord 送信で欄が空になったケース: textDidChange の有無によらず破棄され、次の入力に前の文字が混ざらない
+    func testEmptiedHostIsDiscardedAndNextInputIsClean() {
+        for trigger in ["textDidChange", "key"] {
+            let host = TextViewHost()
+            let applier = makeApplier(host, method: .insert)
+            applier.setMarked("w", cursor: 1)
+            host.externalReplace(with: "")
+            XCTAssertTrue(applier.discardIfDiverged(trigger: trigger, now: later), trigger)
+            XCTAssertEqual(applier.shownMarked, "", trigger)
+            applier.setMarked("あ", cursor: 1)
+            XCTAssertEqual(host.text, "あ", trigger)
+        }
     }
 
     func testNormalContinuousInputAndPartialCommitStayConsistent() {

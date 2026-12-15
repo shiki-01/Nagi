@@ -48,7 +48,7 @@ extension KeyboardHost {
 ///
 /// Discord（React Native）などは、送信時に入力欄を空にしたり書き換えたりするが、`textDidChange` が届かない
 /// ことがあり、キーボード側（コア・applier）に未確定の文字列だけが残る（「w」を送信した後に「a」を打つと「わ」になる）。
-/// 食い違いを確認できたときだけ破棄する。確認できないとき（判断不能）は安全側で破棄しない。
+/// 本文が空であると確認できたときだけ破棄する。それ以外（本文が残っている・確認できない）は安全側で破棄しない。
 enum HostDivergence {
     /// 自分のホスト操作（setMarkedText / insertText 等）の直後に、本文の反映を待つ猶予（秒）。
     /// ホストへの反映と `documentContextBeforeInput` / `hasText` の更新は非同期の XPC で、数十 ms〜百数十 ms 遅れる
@@ -84,21 +84,25 @@ enum HostDivergence {
         // 反映待ちの間は、ホストにまだ送っていない（本文に無くて当然）
         if hasPending { return .undecidable("pending") }
         if sinceLastOperation < graceInterval { return .undecidable("grace") }
-        // 本文が完全に空: 変換中の文字列は残りえない
-        if hasText == false { return .diverged("hasText=false") }
-        // iOS は文脈を行頭から（または一定量に）切り詰めることがあり、nil は「空」とは限らない
-        guard let before = before else { return .undecidable("before=nil") }
+        // 破棄してよいのは、ホストの入力欄に 1 文字も本文が無いと確認できたときだけ（変換中の文字列は残りえない）。
+        // それ以外は、`documentContextBeforeInput` が変換中の文字列を含まない・空・古い・切り詰められた値を返しうる
+        // （長文・行の折り返し・非同期の更新）ので、食い違いに見えても破棄しない。
+        // 破棄してホスト側の markedTextRange だけが残ると、次の setMarkedText が長文ごと上書きして本文が消える。
+        switch hasText {
+        case false?: return .diverged("hasText=false")
+        case nil: return .undecidable("hasText=nil")
+        case true?: break
+        }
+        guard let before = before else { return .undecidable("hasText=true before=nil") }
         // キャレットまでの変換中の文字列。キャレットが先頭（0）なら手前には何も要求されないので判断できない
         let units = Array(shownMarked.utf16)
         let upTo = min(max(shownCursor, 0), units.count)
         let expected = String(decoding: units[0..<upTo], as: UTF16.self)
         if expected.isEmpty { return .undecidable("caret at start") }
-        // 変換中の文字列（改行を含まない）は、キャレットのある行の手前に必ずある。手前が空なら入っていない
-        if before.isEmpty { return .diverged("before is empty") }
         if before.hasSuffix(expected) { return .consistent }
         // 文脈が切り詰められて expected より短いときは、文脈が expected の末尾と一致していれば矛盾しない
-        if before.count < expected.count, expected.hasSuffix(before) { return .consistent }
-        return .diverged("before does not end with shownMarked")
+        if !before.isEmpty, before.count < expected.count, expected.hasSuffix(before) { return .consistent }
+        return .undecidable("hasText=true before does not end with shownMarked")
     }
 }
 
