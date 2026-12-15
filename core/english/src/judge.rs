@@ -38,6 +38,15 @@ pub enum Level {
     High,
 }
 
+/// 英語の自動判定に対する学習の補正（確定・戻しの履歴）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EnglishPreference {
+    /// 英語候補として確定した回数
+    pub english: u32,
+    /// 日本語（かな等）へ戻した・日本語を選んだ回数
+    pub japanese: u32,
+}
+
 /// 判定の結果
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Verdict {
@@ -184,6 +193,66 @@ impl Judge {
             features,
         }
     }
+
+    /// 学習による補正（英語確定による昇格・かな戻しによる抑制）を加えた判定。
+    /// `pref` が `None` または両回数が等しいときは [`Self::judge`] と同じ結果になる
+    pub fn judge_with_learning(
+        &self,
+        raw: &str,
+        japanese_known: bool,
+        pref: Option<EnglishPreference>,
+    ) -> Verdict {
+        let base = self.judge(raw, japanese_known);
+        if base.features.len < 3 || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+            return base;
+        }
+        let Some(pref) = pref else {
+            return base;
+        };
+        if pref.english == pref.japanese {
+            return base;
+        }
+        let score = if pref.english > pref.japanese {
+            let net = pref.english - pref.japanese;
+            if base.score >= MID_THRESHOLD {
+                (base.score + 0.25 * (net as f32)).min(1.0)
+            } else if base.features.raw_count > 0 || !japanese_known {
+                if net == 1 {
+                    (base.score + 0.55).max(MID_THRESHOLD)
+                } else {
+                    (base.score + 0.85).max(HIGH_THRESHOLD + 0.05)
+                }
+            } else {
+                match net {
+                    1 => (base.score + 0.35).min(MID_THRESHOLD - 0.05),
+                    2 => (base.score + 0.55).max(MID_THRESHOLD),
+                    _ => (base.score + 0.85).max(HIGH_THRESHOLD + 0.05),
+                }
+            }
+        } else {
+            let net = pref.japanese - pref.english;
+            if net == 1 {
+                (base.score - 0.55).clamp(0.0, MID_THRESHOLD - 0.05)
+            } else {
+                0.0
+            }
+        };
+        let score = score.clamp(0.0, 1.0);
+        let level = if score >= HIGH_THRESHOLD {
+            Level::High
+        } else if score >= MID_THRESHOLD {
+            Level::Mid
+        } else if score >= 0.3 {
+            Level::Low
+        } else {
+            Level::None
+        };
+        Verdict {
+            score,
+            level,
+            features: base.features,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -275,5 +344,111 @@ mod tests {
     fn a_single_stray_letter_is_a_typo_not_english() {
         let j = Judge::standard(None);
         assert_eq!(j.judge("kyouhaxtenki", false).level, Level::None);
+    }
+
+    #[test]
+    fn learning_promotes_english_and_suppresses_reverted_words() {
+        let j = Judge::standard(Some(lexicon(&[("typescript", 70), ("sense", 10)])));
+        // 語彙にない技術用語（Mid の kubectl / Low の kubernetes）は 1 回の英語確定で High へ昇格する
+        assert_eq!(j.judge("kubectl", false).level, Level::Mid);
+        assert_eq!(
+            j.judge_with_learning(
+                "kubectl",
+                false,
+                Some(EnglishPreference {
+                    english: 1,
+                    japanese: 0,
+                }),
+            )
+            .level,
+            Level::High
+        );
+        assert_eq!(j.judge("kubernetes", false).level, Level::Low);
+        assert_eq!(
+            j.judge_with_learning(
+                "kubernetes",
+                false,
+                Some(EnglishPreference {
+                    english: 1,
+                    japanese: 0,
+                }),
+            )
+            .level,
+            Level::High
+        );
+        // 英語として高い語も、かなへ戻されると Mid 未満へ抑制される
+        assert_eq!(j.judge("typescript", false).level, Level::High);
+        let reverted = j.judge_with_learning(
+            "typescript",
+            false,
+            Some(EnglishPreference {
+                english: 0,
+                japanese: 1,
+            }),
+        );
+        assert!(reverted.level < Level::Mid, "{reverted:?}");
+        assert_eq!(
+            j.judge_with_learning(
+                "typescript",
+                false,
+                Some(EnglishPreference {
+                    english: 0,
+                    japanese: 2,
+                }),
+            )
+            .level,
+            Level::None
+        );
+        // その後英語として確定し直せば再び元に戻る
+        assert_eq!(
+            j.judge_with_learning(
+                "typescript",
+                false,
+                Some(EnglishPreference {
+                    english: 1,
+                    japanese: 1,
+                }),
+            )
+            .level,
+            Level::High
+        );
+        // 日本語として引ける曖昧語は 1 回だけでは慎重（Low）、回数を重ねると昇格する
+        assert_eq!(
+            j.judge_with_learning(
+                "sense",
+                true,
+                Some(EnglishPreference {
+                    english: 1,
+                    japanese: 0,
+                }),
+            )
+            .level,
+            Level::Low
+        );
+        assert_eq!(
+            j.judge_with_learning(
+                "sense",
+                true,
+                Some(EnglishPreference {
+                    english: 3,
+                    japanese: 0,
+                }),
+            )
+            .level,
+            Level::High
+        );
+        // 対象外（3 文字未満・大文字含む）は学習があっても判定しない
+        assert_eq!(
+            j.judge_with_learning(
+                "ab",
+                false,
+                Some(EnglishPreference {
+                    english: 5,
+                    japanese: 0,
+                }),
+            )
+            .level,
+            Level::None
+        );
     }
 }

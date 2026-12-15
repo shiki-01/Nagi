@@ -320,6 +320,9 @@ pub struct ConversionSection {
     pub model: Option<String>,
     /// LLM 推論を使うかどうか。false なら辞書のみで変換する。既定: true。
     pub use_llm: bool,
+    /// 投機的デコーディング（辞書の最良変換をドラフトにして LLM の貪欲デコードを高速化する）。
+    /// 出力は無効のときと同一。既定: true。
+    pub speculative_decoding: bool,
     /// 文脈を使用するかどうか。既定: true。
     pub use_context: bool,
     /// 文脈の最大文字数。未指定 = プロファイルに従う。既定: None。
@@ -347,6 +350,7 @@ impl Default for ConversionSection {
             gpu_layers: 0,
             model: None,
             use_llm: true,
+            speculative_decoding: true,
             use_context: true,
             max_context_length: None,
             max_latency_ms: 100,
@@ -475,9 +479,8 @@ impl Default for FuzzySection {
 
 /// 英語の自動判定の強さ（`[input.auto_english] mode`）。ローマ字のまま打った英単語を、
 /// 日本語入力を切り替えずに英語として入力できるようにする（`docs/plan-auto-english.md`）。
-/// 段階 1（Space の候補に ASCII を足す）だけが実装済みで、`Standard` と `Aggressive` は
-/// 段階 2 以降（先頭の候補を ASCII にする・入力中に切り替える）の予約として、
-/// 現状は `Conservative` と同じ動作。
+/// `Conservative` が段階 1（Space の候補に ASCII を足す）、`Standard` が段階 2（自信が非常に高いとき
+/// 先頭の候補を ASCII にする）、`Aggressive` が段階 3（入力中の表示も ASCII に切り替える）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoEnglishMode {
@@ -485,9 +488,9 @@ pub enum AutoEnglishMode {
     Off,
     /// 慎重。自信が高いときだけ、Space の候補の上位に ASCII を置く。自動では変えない。既定。
     Conservative,
-    /// 標準（予約。現状は慎重と同じ）。
+    /// 標準。自信が非常に高いとき、変換の先頭の候補を ASCII にする（そのまま確定できる）。
     Standard,
-    /// 積極的（予約。現状は慎重と同じ）。
+    /// 積極的。標準に加え、入力中の表示・候補の先頭も ASCII にする（F6 などでかなに戻せる）。
     Aggressive,
 }
 
@@ -515,12 +518,16 @@ impl fmt::Display for AutoEnglishMode {
 pub struct AutoEnglishSection {
     /// 判定の強さ。既定: Conservative（段階 1 のみ）。
     pub mode: AutoEnglishMode,
+    /// アプリごとの上書き（アプリ識別子 → 強さ。大文字小文字は区別しない）。
+    /// 例: `"com.apple.Terminal" = "standard"`。既定: 空。
+    pub app_overrides: std::collections::HashMap<String, AutoEnglishMode>,
 }
 
 impl Default for AutoEnglishSection {
     fn default() -> Self {
         AutoEnglishSection {
             mode: AutoEnglishMode::Conservative,
+            app_overrides: std::collections::HashMap::new(),
         }
     }
 }
@@ -1662,7 +1669,7 @@ const FUZZY_KEYS: &[&str] = &[
 ];
 
 /// `[input.auto_english]` の既知キー。
-const AUTO_ENGLISH_KEYS: &[&str] = &["mode"];
+const AUTO_ENGLISH_KEYS: &[&str] = &["mode", "app_overrides"];
 
 /// `[input.english]` の既知キー。
 const ENGLISH_KEYS: &[&str] = &["learn", "literal_correction"];
@@ -1681,6 +1688,7 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
             "gpu_layers",
             "model",
             "use_llm",
+            "speculative_decoding",
             "use_context",
             "max_context_length",
             "max_latency_ms",
@@ -1972,6 +1980,34 @@ mod tests {
         assert_eq!(style.unload_after_sec, 300);
         assert_eq!(style.max_tokens, 256);
         assert!(style.actions.is_empty());
+    }
+
+    /// `config/default.toml` の推奨プリセット（コメント）は、そのままコメントを外して使える
+    #[test]
+    fn default_toml_style_presets_are_valid() {
+        let toml = include_str!("../../../config/default.toml");
+        let start = toml.find("# --- 推奨プリセット").expect("プリセット節");
+        let end = toml[start..].find("[windows]").expect("次の節") + start;
+        let body: String = toml[start..end]
+            .lines()
+            .filter(|l| {
+                l.starts_with("# [[")
+                    || l.starts_with("# id")
+                    || l.starts_with("# name")
+                    || l.starts_with("# prompt")
+                    || l.starts_with("# model")
+                    || l.starts_with("# keybind")
+            })
+            .map(|l| format!("{}\n", &l[2..]))
+            .collect();
+        let (config, issues) = parse(&format!("[style]\n{body}")).expect("パースできる");
+        let ids: Vec<_> = config.style.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["polite", "casual", "concise", "proofread"],
+            "{issues:?}"
+        );
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]
@@ -2856,6 +2892,22 @@ min_chars = 3
                 .iter()
                 .any(|i| i.message.contains("input.auto_english.bogus") && i.line == 2),
             "{issues:?}"
+        );
+        let (c, issues) = parse(
+            "[input.auto_english]\nmode = \"conservative\"\n\n[input.auto_english.app_overrides]\n\"com.apple.Terminal\" = \"standard\"\n\"com.microsoft.VSCode\" = \"aggressive\"\n",
+        )
+        .expect("parse app_overrides");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            c.input.auto_english.app_overrides.get("com.apple.Terminal"),
+            Some(&AutoEnglishMode::Standard)
+        );
+        assert_eq!(
+            c.input
+                .auto_english
+                .app_overrides
+                .get("com.microsoft.VSCode"),
+            Some(&AutoEnglishMode::Aggressive)
         );
     }
 

@@ -20,6 +20,9 @@ pub mod spell;
 
 pub use assist::{Assist, Assistant, CasePattern, Fixes, Item, ItemKind, LearnedWords, NoLearned};
 pub use features::{Features, analyze};
-pub use judge::{HIGH_THRESHOLD, Judge, Level, MID_THRESHOLD, VALID_ROMAJI_SPELL_COST, Verdict};
+pub use judge::{
+    EnglishPreference, HIGH_THRESHOLD, Judge, Level, MID_THRESHOLD, VALID_ROMAJI_SPELL_COST,
+    Verdict,
+};
 pub use lexicon::{Lexicon, LexiconBuilder, LexiconError};
 pub use spell::{SpellCosts, Suggestion, suggest};

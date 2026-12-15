@@ -307,6 +307,13 @@ pub fn definitions() -> Vec<SettingDef> {
         )
         .simple(),
         def(
+            "conversion.speculative_decoding",
+            "変換",
+            "投機的デコーディング",
+            "辞書の最良変換を下書きにして LLM の推論をまとめて検証し、速くします。変換結果は変わりません。",
+            SettingKind::Bool,
+        ),
+        def(
             "conversion.model",
             "変換",
             "変換モデル",
@@ -466,12 +473,12 @@ pub fn definitions() -> Vec<SettingDef> {
             "input.auto_english.mode",
             "入力",
             "英語の自動判定",
-            "ローマ字のまま打った英単語（例: typescript）を、日本語入力を切り替えずに英語として入力できるようにします。判定が高いとき、Space で出る候補の上位に英字が出ます。入力は自動では変わりません。「標準」「積極的」は今後の段階（先頭の候補を英字にする・入力中に切り替える）の予約で、現状は「慎重」と同じ動作です。",
+            "ローマ字のまま打った英単語（例: typescript）を、日本語入力を切り替えずに英語として入力できるようにします。慎重は候補の上位に追加、標準は自信が非常に高いとき先頭の候補を英字にし、積極的は入力中の表示も英字に切り替えます（F6 などでかなに戻せます）。",
             choice(&[
                 ("off", "オフ"),
                 ("conservative", "慎重"),
-                ("standard", "標準（予約・現状は慎重と同じ）"),
-                ("aggressive", "積極的（予約・現状は慎重と同じ）"),
+                ("standard", "標準"),
+                ("aggressive", "積極的"),
             ]),
         )
         .simple(),
@@ -941,6 +948,7 @@ fn from_config(config: &Config, key: &str) -> Option<SettingValue> {
         )),
         "conversion.max_context_length" => config.conversion.max_context_length.map(n),
         "conversion.use_llm" => Some(Bool(config.conversion.use_llm)),
+        "conversion.speculative_decoding" => Some(Bool(config.conversion.speculative_decoding)),
         "conversion.sync_budget_ms" => Some(Int(
             i32::try_from(config.conversion.sync_budget_ms).unwrap_or(i32::MAX)
         )),

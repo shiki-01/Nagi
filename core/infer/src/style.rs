@@ -11,9 +11,112 @@ pub fn render_prompt(prompt: &str, text: &str, persona: Option<&str>) -> String 
         .replace("{text}", text)
 }
 
-/// モデルの出力を整える（前後の空白を落とす）
-pub fn clean_output(raw: &str) -> String {
-    raw.trim().to_string()
+/// 前置き行とみなす先頭語（「書き換え結果：」「以下に修正します：」など）
+const PREFACE_HEADS: [&str; 13] = [
+    "書き換え",
+    "変換",
+    "修正",
+    "校正",
+    "結果",
+    "出力",
+    "以下",
+    "敬語",
+    "丁寧",
+    "カジュアル",
+    "簡潔",
+    "回答",
+    "答え",
+];
+
+/// 本文を囲む引用符・括弧の組（開き, 閉じ）
+const WRAPPERS: [(char, char); 6] = [
+    ('「', '」'),
+    ('『', '』'),
+    ('"', '"'),
+    ('“', '”'),
+    ('\'', '\''),
+    ('‘', '’'),
+];
+
+fn is_preface_line(line: &str) -> bool {
+    let l = line.trim();
+    let lower = l.to_ascii_lowercase();
+    let colon_end = l.ends_with(['：', ':']);
+    colon_end
+        && l.chars().count() <= 40
+        && (PREFACE_HEADS.iter().any(|h| l.starts_with(h))
+            || lower.starts_with("sure")
+            || lower.starts_with("here"))
+}
+
+/// 末尾の注釈行（「（※…）」「(注: …)」）か
+fn is_trailing_note(line: &str) -> bool {
+    let l = line.trim();
+    let inner = l
+        .strip_prefix('（')
+        .and_then(|r| r.strip_suffix('）'))
+        .or_else(|| l.strip_prefix('(').and_then(|r| r.strip_suffix(')')));
+    inner.is_some_and(|i| {
+        let i = i.trim_start();
+        i.starts_with(['※', '注']) || i.starts_with("Note") || i.starts_with("note")
+    })
+}
+
+/// モデルの出力を整える。`source`（変換前のテキスト）は、本文を囲む引用符を外してよいかの判断にだけ使う。
+///
+/// 安全のため、取り除くのは次の「明らかな装飾」だけで、本文は書き換えない:
+/// - 前後の空白・全体を囲むコードフェンス
+/// - 先頭の前置き行（「書き換え結果：」など。短く、`：` で終わるもの。本文が残る場合のみ）
+/// - 末尾の注釈行（「（※…）」。本文が残る場合のみ）
+/// - 全体を囲む 1 組の引用符・かぎ括弧（`source` 自体が同じ記号で始まる場合は外さない）
+///
+/// 取り除いた結果が空になる場合は、元の出力（前後の空白だけ除く）を返す。
+pub fn clean_output(raw: &str, source: &str) -> String {
+    let trimmed = raw.trim();
+    let mut text = trimmed;
+    if let Some(inner) = text
+        .strip_prefix("```")
+        .and_then(|r| r.strip_suffix("```"))
+        .filter(|r| !r.contains("```"))
+    {
+        // 先頭行は言語名（```text など）
+        text = inner
+            .split_once('\n')
+            .map_or(inner, |(first, rest)| {
+                if first.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    rest
+                } else {
+                    inner
+                }
+            })
+            .trim();
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    if lines.len() > 1 && is_preface_line(lines[0]) {
+        lines.remove(0);
+    }
+    while lines.len() > 1 && lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.len() > 1 && lines.last().is_some_and(|l| is_trailing_note(l)) {
+        lines.pop();
+    }
+    let joined = lines.join("\n");
+    let mut out = joined.trim();
+    if let Some(&(open, close)) = WRAPPERS.iter().find(|(o, c)| {
+        out.starts_with(*o)
+            && out.ends_with(*c)
+            && out.chars().count() >= 2
+            && !source.trim_start().starts_with(*o)
+            && !out[o.len_utf8()..out.len() - c.len_utf8()].contains([*o, *c])
+    }) {
+        out = out[open.len_utf8()..out.len() - close.len_utf8()].trim();
+    }
+    if out.is_empty() {
+        trimmed.to_string()
+    } else {
+        out.to_string()
+    }
 }
 
 #[cfg(feature = "llama")]
@@ -22,8 +125,8 @@ pub use llama::LlamaStyleBackend;
 #[cfg(feature = "llama")]
 mod llama {
     use super::clean_output;
-    use crate::InferError;
     use crate::llama::shared_backend;
+    use crate::{CancelFlag, InferError};
     use llama_cpp_2::context::params::LlamaContextParams;
     use llama_cpp_2::llama_batch::LlamaBatch;
     use llama_cpp_2::model::params::LlamaModelParams;
@@ -36,6 +139,8 @@ mod llama {
 
     /// コンテキスト長（プロンプト + 生成）
     const N_CTX: u32 = 2048;
+    /// prefill を分けて decode する単位（トークン数。継ぎ目で取り消しを確認する）
+    const PREFILL_CHUNK: usize = 128;
 
     struct Loaded {
         path: PathBuf,
@@ -90,12 +195,24 @@ mod llama {
         }
 
         /// `prompt`（展開済みの指示文）を指示追従モデル `model_path` に与えて、出力を返す
-        pub fn generate(&self, model_path: &Path, prompt: &str) -> Result<String, InferError> {
+        ///
+        /// `source` は変換前のテキスト（出力の整形でのみ使う）。`cancel` が `true` になったら
+        /// 生成を中断して [`InferError::Cancelled`] を返す
+        pub fn generate(
+            &self,
+            model_path: &Path,
+            prompt: &str,
+            source: &str,
+            cancel: Option<&CancelFlag>,
+        ) -> Result<String, InferError> {
             if !model_path.is_file() {
                 return Err(InferError::ModelLoad(format!(
                     "スタイル変換のモデルが見つかりません: {}",
                     model_path.display()
                 )));
+            }
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err(InferError::Cancelled);
             }
             let mut guard = self.inner.lock();
             if guard.as_ref().is_none_or(|l| l.path != model_path) {
@@ -112,11 +229,11 @@ mod llama {
                 });
             }
             let loaded = guard.as_mut().expect("直前に読み込んだ");
-            let out = run(&loaded.model, prompt, self.inner.max_tokens);
+            let out = run(&loaded.model, prompt, self.inner.max_tokens, cancel);
             loaded.last_used = Instant::now();
             drop(guard);
             self.schedule_unload();
-            out.map(|s| clean_output(&s))
+            out.map(|s| clean_output(&s, source))
         }
 
         /// `unload_after` 後に、その間使われていなければモデルを解放する
@@ -141,7 +258,16 @@ mod llama {
     }
 
     /// チャットテンプレート（あれば）でプロンプトを包み、貪欲デコードで最大 `max_tokens` 生成する
-    fn run(model: &LlamaModel, prompt: &str, max_tokens: u32) -> Result<String, InferError> {
+    fn run(
+        model: &LlamaModel,
+        prompt: &str,
+        max_tokens: u32,
+        cancel: Option<&CancelFlag>,
+    ) -> Result<String, InferError> {
+        let is_cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        if is_cancelled() {
+            return Err(InferError::Cancelled);
+        }
         let formatted = match model.chat_template(None) {
             Ok(tmpl) => {
                 let msg = LlamaChatMessage::new("user".into(), prompt.into())
@@ -167,21 +293,32 @@ mod llama {
         let mut ctx = model
             .new_context(&backend, ctx_params)
             .map_err(|e| InferError::ModelLoad(format!("コンテキスト作成失敗: {e}")))?;
-        let mut batch = LlamaBatch::new(tokens.len().max(1), 1);
+        // プロンプトは小分けに decode し、継ぎ目で取り消しを確認する
+        let mut batch = LlamaBatch::new(PREFILL_CHUNK, 1);
         let last = tokens.len() - 1;
-        for (i, &t) in tokens.iter().enumerate() {
-            batch
-                .add(t, i as i32, &[0], i == last)
-                .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+        for (c, chunk) in tokens.chunks(PREFILL_CHUNK).enumerate() {
+            if is_cancelled() {
+                return Err(InferError::Cancelled);
+            }
+            batch.clear();
+            for (j, &t) in chunk.iter().enumerate() {
+                let i = c * PREFILL_CHUNK + j;
+                batch
+                    .add(t, i as i32, &[0], i == last)
+                    .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+            }
+            ctx.decode(&mut batch)
+                .map_err(|e| InferError::Decode(format!("prefill 失敗: {e}")))?;
         }
-        ctx.decode(&mut batch)
-            .map_err(|e| InferError::Decode(format!("prefill 失敗: {e}")))?;
 
         let mut sampler = LlamaSampler::greedy();
         let mut bytes: Vec<u8> = Vec::new();
         let mut pos = tokens.len() as i32;
         let mut idx = batch.n_tokens() - 1;
         for _ in 0..max_tokens {
+            if is_cancelled() {
+                return Err(InferError::Cancelled);
+            }
             let token = sampler.sample(&ctx, idx);
             sampler.accept(token);
             if model.is_eog_token(token) {
@@ -221,7 +358,10 @@ mod tests {
 
     #[test]
     fn clean_output_trims() {
-        assert_eq!(clean_output("  \n本日、参ります。 \n"), "本日、参ります。");
+        assert_eq!(
+            clean_output("  \n本日、参ります。 \n", "行く"),
+            "本日、参ります。"
+        );
     }
 
     #[cfg(feature = "llama")]
@@ -229,7 +369,7 @@ mod tests {
     fn missing_model_is_a_clear_error() {
         let b = LlamaStyleBackend::new(8, std::time::Duration::from_secs(1), 0);
         let e = b
-            .generate(std::path::Path::new("/nonexistent.gguf"), "x")
+            .generate(std::path::Path::new("/nonexistent.gguf"), "x", "x", None)
             .unwrap_err();
         assert!(e.to_string().contains("見つかりません"), "{e}");
         assert!(!b.is_loaded());
@@ -240,5 +380,64 @@ mod tests {
     fn gpu_layers_is_kept() {
         let b = LlamaStyleBackend::new(8, std::time::Duration::ZERO, 99);
         assert_eq!(b.gpu_layers(), 99);
+    }
+
+    #[cfg(feature = "llama")]
+    #[test]
+    fn generate_respects_cancel_flag() {
+        let model_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/models/qwen2.5-0.5b-instruct-q4_k_m.gguf");
+        if !model_path.exists() {
+            eprintln!("skip: スタイル変換モデル未取得");
+            return;
+        }
+        let b = LlamaStyleBackend::new(8, std::time::Duration::ZERO, 0);
+        let flag: crate::CancelFlag = Default::default();
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = b
+            .generate(&model_path, "テスト", "テスト", Some(&flag))
+            .unwrap_err();
+        assert!(matches!(err, crate::InferError::Cancelled), "{err}");
+    }
+
+    #[test]
+    fn clean_output_strips_obvious_decoration_only() {
+        // 前置き行・かぎ括弧・注釈行
+        assert_eq!(
+            clean_output(
+                "書き換え結果：\n「明日伺います。」\n（※丁寧語にしました）",
+                "明日行く"
+            ),
+            "明日伺います。"
+        );
+        // コードフェンス
+        assert_eq!(
+            clean_output("```text\nこんにちは\n```", "やあ"),
+            "こんにちは"
+        );
+        // 元の文が同じ括弧で始まるなら外さない
+        assert_eq!(
+            clean_output("「行く」と言った", "「行く」と言った"),
+            "「行く」と言った"
+        );
+        assert_eq!(
+            clean_output("「行く」と言った", "行くと言った"),
+            "「行く」と言った"
+        );
+        // 途中に閉じ括弧がある・複数文は外さない
+        assert_eq!(clean_output("「A」と「B」", "AとB"), "「A」と「B」");
+        // 本文が前置きに似ていても 1 行だけなら消さない
+        assert_eq!(clean_output("変換結果：良好", "x"), "変換結果：良好");
+        // 英語の前置きと末尾注釈、二重引用符
+        assert_eq!(
+            clean_output(
+                "Here is the rewritten text:\n\"Hello there.\"\n(Note: kept concise)",
+                "hello"
+            ),
+            "Hello there."
+        );
+        // 空になるなら元のまま
+        assert_eq!(clean_output("「」", "x"), "「」");
+        assert_eq!(clean_output("   ", "x"), "");
     }
 }

@@ -60,7 +60,7 @@ fn main() {
         for (idx, (label, tmpl, text)) in cases.iter().enumerate() {
             let prompt = render_prompt(tmpl, text, None);
             let t0 = Instant::now();
-            match backend.generate(path, &prompt) {
+            match backend.generate(path, &prompt, text, None) {
                 Ok(out) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     if idx > 0 {

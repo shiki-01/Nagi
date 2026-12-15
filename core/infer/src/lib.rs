@@ -22,6 +22,8 @@
 //!     profile: None,
 //!     max_new_tokens: 128,
 //!     beam_width: 1,
+//!     draft_surface: None,
+//!     cancel: None,
 //! };
 //!
 //! let result = model.convert(&req);
@@ -46,6 +48,25 @@ pub struct ConvertRequest {
     /// 欲しい仮説の数（ビームサーチの幅。1 なら貪欲デコードと同じ）。
     /// モデルが対応しない場合は 1 件だけ返してよい（[`MockModel`] は無視する）
     pub beam_width: usize,
+    /// 投機的デコーディング（貪欲デコードのみ）に使うドラフトの表記（辞書 Viterbi の 1 位や直前の
+    /// ライブ変換結果など）。モデルは検証のみに使い、出力は `None` のときと同一（実装契約）。
+    /// 非対応のモデルは無視してよい
+    pub draft_surface: Option<String>,
+    /// 取り消し信号。`true` になったら実行中の推論をできるだけ早く打ち切り
+    /// [`InferError::Cancelled`] を返す。`None` なら取り消さない
+    pub cancel: Option<CancelFlag>,
+}
+
+/// 推論の取り消し信号（呼び出し側が `true` にすると、推論側が次の確認点で中断する）
+pub type CancelFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+impl ConvertRequest {
+    /// 取り消し済みか
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// 変換仮説（生成結果）
@@ -68,6 +89,8 @@ pub enum InferError {
     Decode(String),
     /// 非対応の機能
     Unsupported(String),
+    /// 取り消し信号により中断した（失敗ではない。結果は捨てる）
+    Cancelled,
     /// その他のエラー
     Other(String),
 }
@@ -79,6 +102,7 @@ impl std::fmt::Display for InferError {
             Self::Tokenize(msg) => write!(f, "Tokenize: {}", msg),
             Self::Decode(msg) => write!(f, "Decode: {}", msg),
             Self::Unsupported(msg) => write!(f, "Unsupported: {}", msg),
+            Self::Cancelled => write!(f, "Cancelled"),
             Self::Other(msg) => write!(f, "Other: {}", msg),
         }
     }
@@ -242,6 +266,9 @@ impl ConversionModel for MockModel {
     }
 
     fn convert(&mut self, req: &ConvertRequest) -> Result<Vec<Hypothesis>, InferError> {
+        if req.is_cancelled() {
+            return Err(InferError::Cancelled);
+        }
         self.table
             .get(&req.reading)
             .map(|surface| {
@@ -258,6 +285,9 @@ impl ConversionModel for MockModel {
         req: &ConvertRequest,
         candidates: &[String],
     ) -> Result<Vec<f32>, InferError> {
+        if req.is_cancelled() {
+            return Err(InferError::Cancelled);
+        }
         // テスト用: 登録済みの表記と一致する候補を最良（0）、他は文字数に比例して低くする
         let best = self.table.get(&req.reading);
         Ok(candidates
@@ -391,6 +421,10 @@ pub mod llama {
         tokenizer: CharBpeTokenizer,
         stop_ids: Vec<u32>,
         stats: Option<InferStats>,
+        /// KV キャッシュ（seq_id 0）に入っているプロンプトのトークン列。次の呼び出しで先頭が
+        /// 一致する分は再計算せず流用する。`convert` / `score` は終了時に生成分を KV から外して
+        /// この値を更新する。途中で失敗・取り消しされたら空にする（次回は全消しから）
+        cached_prompt: Vec<u32>,
     }
 
     impl LlamaModel {
@@ -426,6 +460,7 @@ pub mod llama {
                 tokenizer,
                 stop_ids,
                 stats: None,
+                cached_prompt: Vec::new(),
             })
         }
 
@@ -497,10 +532,8 @@ pub mod llama {
                     .map_err(|e| InferError::ModelLoad(format!("コンテキスト作成失敗: {e}")))?;
                 *ctx_slot = Some(new_ctx);
             }
-            let ctx = ctx_slot.as_mut().expect("直前に作成済み");
-            // 前回の変換で残った内容を消し、コンテキストの確保コストだけを再利用する
-            ctx.clear_kv_cache();
-            Ok(ctx)
+            // KV キャッシュの中身は消さない（直前のプロンプトの接頭辞を [`Self::prefill`] が流用する）
+            Ok(ctx_slot.as_mut().expect("直前に作成済み"))
         }
 
         /// 直近の [`ConversionModel::convert`] の計測値
@@ -519,7 +552,169 @@ pub mod llama {
         score: f32,
     }
 
+    /// プロンプトの prefill を分割する単位（トークン数）。分割の継ぎ目で取り消しを確認する
+    /// （`llama-cpp-2` は `llama_set_abort_callback` を公開していないため、1 回の `decode` の
+    /// 途中では止められない。1 回を小さくして、取り消しから停止までの遅延を抑える）
+    const PREFILL_CHUNK: usize = 128;
+    /// 投機的デコーディングで 1 回に検証するドラフトの最大トークン数
+    const SPECULATIVE_MAX_DRAFT: usize = 24;
+
+    fn argmax_logit(logits: &[f32]) -> (usize, f32) {
+        logits
+            .iter()
+            .enumerate()
+            .fold((0usize, f32::NEG_INFINITY), |acc, (i, &l)| {
+                if l > acc.1 { (i, l) } else { acc }
+            })
+    }
+
+    /// `best` の対数確率（softmax の正規化込み）
+    fn log_prob_of_max(logits: &[f32], best_logit: f32) -> f32 {
+        let log_sum = logits
+            .iter()
+            .map(|&l| (l - best_logit).exp())
+            .sum::<f32>()
+            .ln()
+            + best_logit;
+        best_logit - log_sum
+    }
+
     impl LlamaModel {
+        /// プロンプト `ids` を seq_id 0 へ prefill する。`cached`（KV に入っている直前のプロンプト）
+        /// と先頭が一致する分は再計算せず、残りだけを処理する（最後の 1 トークンは必ず処理して
+        /// ロジットを得る）。戻り値は流用したトークン数。完了後は `batch` の最後のトークンが
+        /// ロジット位置（`batch.n_tokens() - 1`）
+        fn prefill(
+            ctx: &mut LlamaContext<'static>,
+            batch: &mut LlamaBatch,
+            ids: &[u32],
+            cached: &[u32],
+            cancel: Option<&CancelFlag>,
+        ) -> Result<usize, InferError> {
+            let is_cancelled =
+                || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+            let mut keep = cached
+                .iter()
+                .zip(ids)
+                .take_while(|(a, b)| a == b)
+                .count()
+                .min(ids.len().saturating_sub(1));
+            if keep > 0 && ctx.kv_cache_seq_rm(0, Some(keep as u32), None).is_err() {
+                keep = 0;
+            }
+            if keep == 0 {
+                ctx.clear_kv_cache();
+            }
+            let last = ids.len() - 1;
+            let mut start = keep;
+            while start < ids.len() {
+                if is_cancelled() {
+                    return Err(InferError::Cancelled);
+                }
+                let end = (start + PREFILL_CHUNK).min(ids.len());
+                batch.clear();
+                for (pos, &id) in ids.iter().enumerate().take(end).skip(start) {
+                    batch
+                        .add(LlamaToken(id as i32), pos as i32, &[0], pos == last)
+                        .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+                }
+                ctx.decode(batch)
+                    .map_err(|e| InferError::Decode(format!("prefill 失敗: {e}")))?;
+                start = end;
+            }
+            Ok(keep)
+        }
+
+        /// 貪欲デコード。`draft`（ドラフトのトークン列）が与えられたら投機的に検証する:
+        /// 生成が先頭からドラフトと一致している間、続くドラフトのトークンを今のトークンと一緒に
+        /// 1 回の `decode` で投入し、各位置のロジットの argmax がドラフトと一致する分だけ採用する。
+        /// 不一致の位置以降は KV から外し、その位置のロジットから通常どおり続ける。採用するのは
+        /// 各ステップの argmax だけなので、出力と累積対数確率はドラフト無しの貪欲デコードと同一
+        #[allow(clippy::too_many_arguments)]
+        fn greedy_decode(
+            ctx: &mut LlamaContext<'static>,
+            batch: &mut LlamaBatch,
+            first_logits: Vec<f32>,
+            prompt_len: usize,
+            n_ctx: usize,
+            max_new_tokens: usize,
+            stop_ids: &[u32],
+            draft: &[u32],
+            cancel: Option<&CancelFlag>,
+        ) -> Result<(Vec<u32>, f32), InferError> {
+            let mut generated: Vec<u32> = Vec::new();
+            let mut score = 0.0f32;
+            let mut logits = first_logits;
+            let mut pos = prompt_len;
+            let mut on_draft = !draft.is_empty();
+            while generated.len() < max_new_tokens && pos < n_ctx {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(InferError::Cancelled);
+                }
+                let (best, best_logit) = argmax_logit(&logits);
+                let id = best as u32;
+                if stop_ids.contains(&id) || ctx.model.is_eog_token(LlamaToken(best as i32)) {
+                    break;
+                }
+                score += log_prob_of_max(&logits, best_logit);
+                on_draft = on_draft && draft.get(generated.len()) == Some(&id);
+                generated.push(id);
+                if generated.len() >= max_new_tokens {
+                    break;
+                }
+                let spec: &[u32] = if on_draft {
+                    let from = generated.len();
+                    let room = (max_new_tokens - from)
+                        .min(n_ctx.saturating_sub(pos + 1))
+                        .min(SPECULATIVE_MAX_DRAFT);
+                    &draft[from.min(draft.len())..(from + room).min(draft.len())]
+                } else {
+                    &[]
+                };
+
+                batch.clear();
+                batch
+                    .add(LlamaToken(best as i32), pos as i32, &[0], true)
+                    .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+                for (k, &t) in spec.iter().enumerate() {
+                    batch
+                        .add(LlamaToken(t as i32), (pos + 1 + k) as i32, &[0], true)
+                        .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+                }
+                ctx.decode(batch)
+                    .map_err(|e| InferError::Decode(format!("デコード失敗: {e}")))?;
+                pos += 1;
+
+                // ドラフトの検証: 位置 k のロジットは、spec[..k] まで入れたあとの次トークンの予測
+                let mut accepted = 0;
+                while accepted < spec.len() && generated.len() < max_new_tokens {
+                    let l = ctx.get_logits_ith(accepted as i32);
+                    let (b, bl) = argmax_logit(l);
+                    let bid = b as u32;
+                    if bid != spec[accepted]
+                        || stop_ids.contains(&bid)
+                        || ctx.model.is_eog_token(LlamaToken(b as i32))
+                    {
+                        break;
+                    }
+                    score += log_prob_of_max(l, bl);
+                    generated.push(bid);
+                    accepted += 1;
+                    pos += 1;
+                }
+                if accepted < spec.len() {
+                    // 不採用のドラフトを KV から外す（pos 以降）
+                    ctx.kv_cache_seq_rm(0, Some(pos as u32), None)
+                        .map_err(|e| {
+                            InferError::Decode(format!("KV キャッシュの巻き戻し失敗: {e}"))
+                        })?;
+                    on_draft = false;
+                }
+                logits = ctx.get_logits_ith(accepted as i32).to_vec();
+            }
+            Ok((generated, score))
+        }
+
         /// 真のビームサーチ（設計書 B-4: 生成途中で上位 `width` 本の途中結果を残しながら進める）。
         ///
         /// `first_logits` はプロンプト末尾（prefill 済み、seq_id 0）のロジット。各ステップで
@@ -541,6 +736,7 @@ pub mod llama {
             max_new_tokens: usize,
             width: usize,
             stop_ids: &[u32],
+            cancel: Option<&CancelFlag>,
         ) -> Result<Vec<(Vec<u32>, f32)>, InferError> {
             if max_new_tokens == 0 {
                 return Ok(vec![(Vec::new(), 0.0)]);
@@ -570,11 +766,17 @@ pub mod llama {
                 });
             }
             if !active.is_empty() {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(InferError::Cancelled);
+                }
                 Self::decode_beams(ctx, batch, &active, prompt_len)?;
             }
 
             let mut pos = prompt_len + 1;
             while !active.is_empty() && pos < n_ctx && pos - prompt_len < max_new_tokens {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(InferError::Cancelled);
+                }
                 // 全ビームの次の 1 語候補（最大 width 本 × width 語）を集める
                 let mut pool: Vec<(usize, u32, f32)> = Vec::new(); // (親ビームの index, トークン, 累積スコア)
                 for (bi, beam) in active.iter().enumerate() {
@@ -701,18 +903,18 @@ pub mod llama {
                 .model
                 .as_deref()
                 .expect("set_active(true) 直後なので必ず Some");
+            if self.ctx.is_none() {
+                self.cached_prompt.clear();
+            }
             let ctx = Self::ensure_ctx(&mut self.ctx, model, &self.backend, &self.options)?;
 
-            // プロンプト処理（最後のトークンだけロジットを取る）
+            // 直前のプロンプトの接頭辞を流用して prefill（途中で失敗・取り消しされたら空のまま）
+            let cached = std::mem::take(&mut self.cached_prompt);
             let mut batch = LlamaBatch::new(n_ctx, 1);
-            let last = prompt_ids.len() - 1;
-            for (pos, &id) in prompt_ids.iter().enumerate() {
-                batch
-                    .add(LlamaToken(id as i32), pos as i32, &[0], pos == last)
-                    .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+            if req.is_cancelled() {
+                return Err(InferError::Cancelled);
             }
-            ctx.decode(&mut batch)
-                .map_err(|e| InferError::Decode(format!("prefill 失敗: {e}")))?;
+            Self::prefill(ctx, &mut batch, &prompt_ids, &cached, req.cancel.as_ref())?;
             let prefill_ms = started.elapsed().as_secs_f64() * 1000.0;
 
             let width = req
@@ -720,48 +922,37 @@ pub mod llama {
                 .clamp(1, self.options.max_beam_width as usize);
             let decode_started = Instant::now();
             let hypotheses: Vec<(Vec<u32>, f32)> = if width <= 1 {
-                // 貪欲デコード（beam_width <= 1。既存の呼び出し元はすべてこちら）
-                let mut generated: Vec<u32> = Vec::new();
-                let mut score = 0.0f32;
-                let mut logits_index = batch.n_tokens() - 1;
-                let mut pos = prompt_ids.len();
-                while generated.len() < req.max_new_tokens && pos < n_ctx {
-                    let logits = ctx.get_logits_ith(logits_index);
-                    let (best, best_logit) = logits.iter().enumerate().fold(
-                        (0usize, f32::NEG_INFINITY),
-                        |acc, (i, &l)| {
-                            if l > acc.1 { (i, l) } else { acc }
-                        },
-                    );
-                    let log_sum = logits
-                        .iter()
-                        .map(|&l| (l - best_logit).exp())
-                        .sum::<f32>()
-                        .ln()
-                        + best_logit;
-                    let id = best as u32;
-                    if self.stop_ids.contains(&id)
-                        || ctx.model.is_eog_token(LlamaToken(best as i32))
-                    {
-                        break;
-                    }
-                    score += best_logit - log_sum;
-                    generated.push(id);
-
-                    batch.clear();
-                    batch
-                        .add(LlamaToken(best as i32), pos as i32, &[0], true)
-                        .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
-                    ctx.decode(&mut batch)
-                        .map_err(|e| InferError::Decode(format!("デコード失敗: {e}")))?;
-                    logits_index = 0;
-                    pos += 1;
+                // 貪欲デコード（beam_width <= 1。既存の呼び出し元はすべてこちら）。
+                // ドラフトがあれば投機的に検証する（出力は同一）
+                let draft = req
+                    .draft_surface
+                    .as_deref()
+                    .map(|d| self.tokenizer.encode(d))
+                    .unwrap_or_default();
+                let first_logits = ctx.get_logits_ith(batch.n_tokens() - 1).to_vec();
+                let out = Self::greedy_decode(
+                    ctx,
+                    &mut batch,
+                    first_logits,
+                    prompt_ids.len(),
+                    n_ctx,
+                    req.max_new_tokens,
+                    &self.stop_ids,
+                    &draft,
+                    req.cancel.as_ref(),
+                )?;
+                // 生成分を KV から外し、プロンプトだけを残して次回の流用に備える
+                if ctx
+                    .kv_cache_seq_rm(0, Some(prompt_ids.len() as u32), None)
+                    .is_ok()
+                {
+                    self.cached_prompt.clone_from(&prompt_ids);
                 }
-                vec![(generated, score)]
+                vec![out]
             } else {
                 // 真のビームサーチ（設計書 B-4）。プロンプト末尾のロジットから分岐する
                 let first_logits = ctx.get_logits_ith(batch.n_tokens() - 1).to_vec();
-                Self::beam_search(
+                let hyps = Self::beam_search(
                     ctx,
                     &mut batch,
                     &first_logits,
@@ -770,7 +961,11 @@ pub mod llama {
                     req.max_new_tokens,
                     width,
                     &self.stop_ids,
-                )?
+                    req.cancel.as_ref(),
+                )?;
+                // 他の seq_id に分岐が残るので、次回は全消しから始める
+                ctx.clear_kv_cache();
+                hyps
             };
 
             self.stats = Some(InferStats {
@@ -808,22 +1003,26 @@ pub mod llama {
                 .model
                 .as_deref()
                 .expect("set_active(true) 直後なので必ず Some");
+            if self.ctx.is_none() {
+                self.cached_prompt.clear();
+            }
             let ctx = Self::ensure_ctx(&mut self.ctx, model, &self.backend, &self.options)?;
 
-            // プロンプトは 1 回だけ処理し、候補ごとにその続きだけをデコードして KV キャッシュから外す
+            // プロンプトは 1 回だけ処理し（直前の接頭辞は流用）、候補ごとにその続きだけをデコードして
+            // KV キャッシュから外す
+            let cached = std::mem::take(&mut self.cached_prompt);
             let mut batch = LlamaBatch::new(n_ctx, 1);
-            let last = prompt_ids.len() - 1;
-            for (pos, &id) in prompt_ids.iter().enumerate() {
-                batch
-                    .add(LlamaToken(id as i32), pos as i32, &[0], pos == last)
-                    .map_err(|e| InferError::Decode(format!("batch 追加失敗: {e}")))?;
+            if req.is_cancelled() {
+                return Err(InferError::Cancelled);
             }
-            ctx.decode(&mut batch)
-                .map_err(|e| InferError::Decode(format!("prefill 失敗: {e}")))?;
+            Self::prefill(ctx, &mut batch, &prompt_ids, &cached, req.cancel.as_ref())?;
             let first_logits: Vec<f32> = ctx.get_logits_ith(batch.n_tokens() - 1).to_vec();
 
             let mut scores = Vec::with_capacity(candidates.len());
             for cand in candidates {
+                if req.is_cancelled() {
+                    return Err(InferError::Cancelled);
+                }
                 let ids = self.tokenizer.encode(cand);
                 if prompt_ids.len() + ids.len() >= n_ctx {
                     scores.push(f32::NEG_INFINITY);
@@ -858,6 +1057,7 @@ pub mod llama {
                     .map_err(|e| InferError::Decode(format!("KV キャッシュの巻き戻し失敗: {e}")))?;
                 scores.push(total);
             }
+            self.cached_prompt = prompt_ids;
             Ok(scores)
         }
 
@@ -868,6 +1068,7 @@ pub mod llama {
                 return;
             }
             self.options.n_threads = n_threads;
+            self.cached_prompt.clear();
             // 既存の `ctx` はこの `n_threads` を反映していないため、次回 `ensure_ctx` で
             // 作り直させる（コンテキスト作成は 1 回きりなので、変更を効かせるにはこれが要る）
             self.ctx = None;
@@ -958,6 +1159,8 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
         let (prompt, warnings) = adapter.build_prompt_checked(&req);
         // \u{EE00}<カタカナ読み>\u{EE01}
@@ -976,6 +1179,8 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
         let (prompt, _warnings) = adapter.build_prompt_checked(&req);
         assert!(prompt.contains('\u{EE02}'));
@@ -992,6 +1197,8 @@ mod tests {
             profile: Some("balanced".to_string()),
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
         let (prompt, _warnings) = adapter.build_prompt_checked(&req);
         assert!(prompt.contains('\u{EE03}'));
@@ -1008,6 +1215,8 @@ mod tests {
             profile: Some(long_profile),
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
         let (prompt, _warnings) = adapter.build_prompt_checked(&req);
         // 最後の 25 文字だけ入るはず
@@ -1030,6 +1239,8 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
 
         let result = model.convert(&req);
@@ -1048,6 +1259,8 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
 
         let result = model.convert(&req);
@@ -1087,6 +1300,8 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
 
         let result1 = model.convert(&req1);
@@ -1099,11 +1314,139 @@ mod tests {
             profile: None,
             max_new_tokens: 128,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
 
         let result2 = model.convert(&req2);
         assert!(result2.is_ok());
         assert_eq!(result2.unwrap()[0].surface, "い");
+    }
+
+    fn mock_req(reading: &str, cancel: Option<CancelFlag>) -> ConvertRequest {
+        ConvertRequest {
+            reading: reading.to_string(),
+            left_context: String::new(),
+            profile: None,
+            max_new_tokens: 16,
+            beam_width: 1,
+            draft_surface: None,
+            cancel,
+        }
+    }
+
+    #[test]
+    fn mock_model_returns_cancelled_when_flag_is_set() {
+        let mut model = MockModel::new();
+        model.insert("きょう".into(), "今日".into());
+        let flag: CancelFlag = Default::default();
+        assert!(
+            model
+                .convert(&mock_req("きょう", Some(flag.clone())))
+                .is_ok()
+        );
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let req = mock_req("きょう", Some(flag));
+        assert!(req.is_cancelled());
+        assert!(matches!(model.convert(&req), Err(InferError::Cancelled)));
+        assert!(matches!(
+            model.score(&req, &["今日".to_string()]),
+            Err(InferError::Cancelled)
+        ));
+        assert!(!mock_req("きょう", None).is_cancelled());
+    }
+
+    /// 実モデル: 投機的デコード（ドラフトあり）の出力が、ドラフト無しの貪欲デコードと完全に一致する。
+    /// プレフィックス再利用（同じ左文脈で読みだけ伸ばす）と取り消しも確認する（モデル未取得なら skip）
+    #[cfg(feature = "llama")]
+    #[test]
+    fn test_llama_speculative_and_prefix_reuse_match_plain_greedy() {
+        use crate::llama::{LlamaModel, LlamaOptions};
+        use std::path::Path;
+
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/models/zenz-v3.1-small-Q5_K_M.gguf");
+        if !model_path.exists() {
+            eprintln!("skip: モデル未取得（cargo xtask fetch-model）");
+            return;
+        }
+        let mut model =
+            LlamaModel::load(&model_path, LlamaOptions::default()).expect("モデルロード");
+        let cases = [
+            ("きょうはいいてんきです", "今日はいい天気です"),
+            ("にほんごをにゅうりょくする", "日本語を入力する"),
+            ("とうきょうにいく", "東京に行く"),
+            ("かんじへんかんのてすと", "感じ変換のテスト"), // 外れたドラフト
+            ("しゅうかつのめんせつ", ""),                   // 空ドラフト
+        ];
+        for (reading, draft) in cases {
+            let mk = |draft: Option<&str>| ConvertRequest {
+                draft_surface: draft.map(str::to_string),
+                ..mock_req(reading, None)
+            };
+            let plain = model.convert(&mk(None)).expect("plain");
+            // 同じプロンプトの 2 回目（接頭辞を全部流用）も同じ結果になる
+            let again = model.convert(&mk(None)).expect("again");
+            let spec = model.convert(&mk(Some(draft))).expect("spec");
+            let exact = model.convert(&mk(Some(&plain[0].surface))).expect("exact");
+            assert_eq!(plain, again, "{reading}: 接頭辞流用で結果が変わった");
+            assert_eq!(plain, spec, "{reading}: ドラフトありで結果が変わった");
+            assert_eq!(plain, exact, "{reading}: 正解ドラフトで結果が変わった");
+        }
+        // 同じ左文脈で読みを伸ばす（ライブ変換の追記に相当する接頭辞再利用）
+        // 別の左文脈を挟んでから比べても、同じ結果になる
+        for ext in [
+            "きょう",
+            "きょうは",
+            "きょうはいいてんき",
+            "きょうはいいてんきです",
+        ] {
+            let with_reuse = model.convert(&mock_req(ext, None)).unwrap();
+            let mut fresh =
+                LlamaModel::load(&model_path, LlamaOptions::default()).expect("モデルロード");
+            let cold = fresh.convert(&mock_req(ext, None)).unwrap();
+            assert_eq!(
+                with_reuse, cold,
+                "{ext}: 接頭辞の追記再利用で結果が変わった"
+            );
+        }
+        // score と convert を混ぜても結果が変わらない
+        let base = model.convert(&mock_req("とうきょうにいく", None)).unwrap();
+        model
+            .score(
+                &mock_req("とうきょうにいく", None),
+                &["東京に行く".to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            base,
+            model.convert(&mock_req("とうきょうにいく", None)).unwrap()
+        );
+        // 取り消し済みなら convert / beam_search / score とも即座に Cancelled。その後も通常どおり動く
+        let flag: CancelFlag = Default::default();
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            model.convert(&mock_req("とうきょうにいく", Some(flag.clone()))),
+            Err(InferError::Cancelled)
+        ));
+        assert!(matches!(
+            model.convert(&ConvertRequest {
+                beam_width: 3,
+                ..mock_req("とうきょうにいく", Some(flag.clone()))
+            }),
+            Err(InferError::Cancelled)
+        ));
+        assert!(matches!(
+            model.score(
+                &mock_req("とうきょうにいく", Some(flag)),
+                &["東京に行く".to_string()],
+            ),
+            Err(InferError::Cancelled)
+        ));
+        assert_eq!(
+            base,
+            model.convert(&mock_req("とうきょうにいく", None)).unwrap()
+        );
     }
 
     /// 実モデルでの読み→表記の疎通確認（モデル未取得なら skip）
@@ -1143,6 +1486,8 @@ mod tests {
                 profile: None,
                 max_new_tokens: 64,
                 beam_width: 1,
+                draft_surface: None,
+                cancel: None,
             };
             let first = model.convert(&req).expect("変換");
             let stats = model.last_stats().expect("統計");
@@ -1186,6 +1531,8 @@ mod tests {
             profile: None,
             max_new_tokens: 64,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
         let result = model.convert(&req).expect("再読み込み後の変換");
         assert!(!result[0].surface.is_empty());
@@ -1217,6 +1564,8 @@ mod tests {
                 profile: None,
                 max_new_tokens: 16,
                 beam_width: 1,
+                draft_surface: None,
+                cancel: None,
             };
             let started = std::time::Instant::now();
             let scores = model.score(&req, &candidates).expect("score");
@@ -1255,6 +1604,8 @@ mod tests {
             profile: None,
             max_new_tokens: 32,
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         };
 
         // convert → score → convert → score と、同じコンテキストを使い回しながら
@@ -1310,6 +1661,8 @@ mod tests {
             profile: None,
             max_new_tokens: 32,
             beam_width,
+            draft_surface: None,
+            cancel: None,
         };
 
         for reading in [
@@ -1384,6 +1737,8 @@ mod tests {
                 profile: None,
                 max_new_tokens: 16,
                 beam_width: 8, // max_beam_width(2) を超える要求
+                draft_surface: None,
+                cancel: None,
             })
             .expect("beam");
         assert!(hyps.len() <= 2, "{hyps:?}");
