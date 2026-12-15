@@ -2776,3 +2776,35 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **`style_pending` / `style_done` 通知（プロトコル無変更）**: `core/server` がスタイル変換の開始・完了/キャンセル時に既存の `notify`（`code: "style_pending"` / `"style_done"`）を送出し、macOS（ステータス小パネル）・Windows（トースト）・iOS（候補バーバナー）・Android（候補バー「スタイル変換中…」＋取消ボタン）の 4 フロントすべてへ配線。
 - **`imserver --install-style-model [--preset standard|light]`**: `core/server/src/install_data.rs` にスタイルモデル取得モードを追加し、Windows 設定 UI から直接 `Qwen2.5-1.5B` / `0.5B` を取得できるようにした。
 - **次語予測 LLM 版（`predict.next_word_llm`、既定 `false`）**: 既存バイグラム次語予測を補完する任意の LLM 次語候補生成（`ConversionModel::predict_next_words`、最大 8 トークン、重複除去、`secure_input` / `disabled_apps` 時は抑止）を実装。
+
+### H-163. Linux 対応（Fcitx5 C++ アドオン・共通 Rust クライアント基盤・CI ワークフロー、2026-12-15、実装済み `0573445`・`90950a9`・`e354e4a`、CI・実機確認待ち）
+
+- **共通 Rust クライアント基盤（`frontend-linux/nagi-linux/`）**: 独立 Cargo ワークスペース（`#![forbid(unsafe_code)]`）として、`imserver` プロセス管理・指数バックオフ再起動・`SessionStore`・`RevisionGate`・XKB keysym/modifier 正規化・`secure_input` 伝播・ページング・stdio ブリッジ（`nagi-linux-bridge`）を実装（単体テスト 51 件通過）。
+- **Fcitx5 アドオン（`frontend-linux/fcitx5-nagi/`）**: 外部 JSON ライブラリ不要の C++20 + CMake `InputMethodEngineV2` アドオンを実装（`keyEvent`・`Preedit`・`CommonCandidateList`・`SurroundingText`・`CapabilityFlag::Password`・非同期通知のゼロ遅延フラッシュ・`SIGTERM`/`SIGKILL` 同期子プロセス回収・ロケール非依存 JSON パーサ・`json_test` / `bridge_test`）。
+- **CI（`.github/workflows/linux-frontend.yml`）**: `ubuntu-latest` で `libfcitx5core-dev` 導入・Rust 検証・`nagi.so` の CMake ビルド・`DESTDIR` ステージング検証・`ldd -r` 未解決シンボル検査を実行。
+
+### H-164. Phase 7 辞書コスト符号付き化（`nagi-dict.bin` v4・`NAGIGLID` v3・SudachiDict 負コスト対応、2026-12-15、実装済み `f586f7d`・`f18e6ff`）
+
+- **`nagi-dict.bin` v4（符号付き `i16` コスト）**: 実データで Mozc の最大値（語コスト 18,318 / 連接コスト 15,281）が `i16` に収まることを確認した上で、v4 形式で語コスト・連接コストを `i16` 格納（サイズ増加ゼロ・mmap 維持）。v2 / v3 辞書は `u16` のまま完全後方互換で読み込める。
+- **SudachiDict 負コストネイティブ対応**: `add_sudachi_csv` / `matrix.def` の `+20000` オフセット・0 クランプを撤廃し、元の符号付きコストを `i16` 飽和で保持して文節分割バイアスを解消。
+- **`NAGIGLID` v3 互換（`f18e6ff`）**: グライド索引を `VERSION = 3`（`i16` コスト）へ上げ、v2 索引（`u16` コスト）読み込み時は `i16::MAX` へ飽和させて 32,768 以上が負コストへ化けるのを防止。
+
+### H-165. Phase 7 ML・辞書拡張基盤（`CandidateReranker` / Laya 評価ベンチ・`dict-expand`・`export-finetune-data`、2026-12-15、実装済み `ccf7ccc`・`f41c892`・`ae31b6d`）
+
+- **候補再ランク基盤（`[rerank]` 既定 `enabled = false`）**: `core/infer/src/rerank.rs` に `CandidateReranker` / `NoopReranker` / `MockReranker` / `LlamaReranker`（`Plain` / `Zenz` / `ChatML` 対数尤度平均・`CancelFlag`・単一 `Condvar` アイドル解放スレッド・`gpu_layers`・BOS ガード）と `core/infer/examples/rerank_bench.rs` を実装し、`Pipeline` へ統合（`secure_input` / `disabled_apps` 時は抑止、要求毎の `CancelFlag`＋世代管理、`weight`/`max_candidates` 変更ではモデル再ロードなし）。
+- **辞書半自動拡張（`cargo xtask dict-expand`）**: Mozc TSV / 2〜4 列 TSV / CSV から既存システム辞書（`--dict`）未登録語のみを抽出し、ひらがな正規化・重複排除・品詞/コスト推定付きで追記用 TSV を生成。
+- **fine-tune データ出力（`cargo xtask export-finetune-data`）**: `learning.tsv`・`user_dict/*.tsv`・評価 TSV から `zenz`（`ZenzV3Adapter` 準拠）・`chatml`・`jsonl` 形式で JSONL を出力（`--min-count`・`--redact-pii` 安全フィルタ付き）。
+
+### H-166. Windows 32bit（`i686`）ホスト対応・WoW64 / ARM64X 配布準備（2026-12-15、実装済み `9d67601`・`b613388`、CI・実機確認待ち）
+
+- **`i686-pc-windows-msvc` 対応**: `windows-0.62` で 32bit 側が `*LongW(i32)` となる `GetWindowLongPtrW` / `SetWindowLongPtrW` を `win.rs` へ集約し、32bit DLL（`nagi_windows_tsf_x86.dll` / `x86\` 配下）から親の 64bit `imserver.exe`・`nagi-settings.exe` を解決する `install_root` とテストを追加。
+- **WoW64 / ARM64 互換登録・配布**: `install.ps1` / `uninstall.ps1` / `verify.ps1` で `SysWOW64\regsvr32.exe` による 32bit 登録・解除（64bit 側の重複解除回避＋`register.rs` の既削除エラー冪等無視）および ARM64X 優先登録に対応。`bundle_windows.rs`（`--dll` 明示時の `target_dir` 誤混入防止付き）・`windows-release.yml`（`x86_host` 既定 ON・`arm64x` 実験フラグ）・`.signpath/artifact-configuration.xml` を更新。
+
+### H-167. 全プラットフォーム・Web への各種モデルダウンロードボタン＆配布リンク追加（2026-12-15、ユーザー要望・実装済み `4f1fd54`・`f29a021`、CI・実機確認待ち）
+
+- **対象 4 モデル（`core/datafetch/src/model.rs` と URL・SHA-256 を完全一致）**: 変換モデル `zenz-v3.1-small` / `zenz-v3.1-xsmall`（CC BY-SA 4.0）、スタイル変換モデル `Qwen2.5-1.5B-Instruct` / `Qwen2.5-0.5B-Instruct`（Apache-2.0）。
+- **iOS**: `Shared/ModelCatalog.swift`・`App/ModelDownloader.swift`（`URLSession` ストリーミング + 1MiB チャンク `CryptoKit.SHA256` 検証 + 進捗/キャンセル + 原子的配置、`ITSAppUsesNonExemptEncryption=false` 維持）を追加し、`DataStatusView` / `ContentView` へ全 4 モデルのダウンロードボタンと Hugging Face 配布ページリンクを配置。
+- **Android**: `ModelActivity.kt` / `StyleModelCatalog.kt` に変換モデル 2 種の配布リンクとスタイル変換モデル 2 種のダウンロードボタン（SHA-256 検証付き）・配布リンク・削除を追加（`ModelStore.list` からスタイルモデルを除外）。
+- **macOS**: 設定画面に「モデル」タブ（`ModelCatalog.swift` / `ModelSettingsView.swift`、`imserver --install-data` / `--install-style-model` 実行ボタン＋直接 DL / 配布ページリンク）を追加。
+- **Windows 設定 UI**: `/api/data/status` に `catalog`（`download_url`・`page_url`・ライセンス・SHA-256）を追加し、「データ・ファイル」ページの各モデル取得ボタン横に直接 DL・配布ページリンクを表示。
+- **Web サイト**: `/support#models`（`web/src/routes/support/+page.svelte`）に全 4 モデルの直接 DL リンク・配布ページ・サイズ・ライセンス・ファイル名・SHA-256 一覧を追加。

@@ -2,7 +2,7 @@
 
 作成: 2026-11-21（コードは変更せず、現状の読み取りのみで作成）。
 
-**更新: 2026-12-15（H-157〜H-162・H-156・ビルド 87 実機確認・`/privacy` 確定・`web/` フェーズ 5 確認・更新サーバー稼働確認を反映）**: **H-157〜H-162 でコード着手可能な残作業を一括実装・統合済み（`f7e3c98`〜`9ee0eba`、CI・実機確認待ち）**。内訳: (1) コア Phase 6 推論中断（abort）・KV 接頭辞再利用＆投機的デコード（`conversion.speculative_decoding`）・GPU オフロード（`gpu_layers`、H-156）・スタイル変換プロンプト調整・英語自動判定 段階 2/3＋学習補正＋アプリ別上書き（H-157）、(2) スタイル変換進行通知（`style_pending`/`style_done`）の全 4 フロント配線・`imserver --install-style-model`・次語予測 LLM 版任意設定（`predict.next_word_llm` 既定 OFF、H-162）、(3) macOS バックアップ UI・`extended_input_modes`・`retro_review`・更新手動確認導線・ルビ風読み表示・a11y（H-158）、(4) Windows 曖昧入力専用ページ・辞書/モデル/スタイルモデルアプリ内 DL 導線・選択範囲単語登録（`WM_COPYDATA` 転送付き）・再変換候補選択の学習・32bit `key_id` 修正（H-159）、(5) Android `set_layout_geometry` 動的フリックマップ・グライド入力 G3・スタイル変換インジケータ・`data_assets` 自動生成（H-160）、(6) iOS 速打ち音/触覚改善・`retro_review`・`exp.reconvert`・スタイルモデル導線・詳細設定 4 項目・括弧自動閉じ・a11y・アーカイブ検査と `/privacy` 確定デプロイ（`aa8ee79`、H-161）。なお **TestFlight ビルド 87（H-151・H-153・H-154）は 2026-12-15 に実機確認完了（問題なし）**、**`nagi.shiki-01.com/updates/{windows,macos,android}/latest.json` は稼働中（HTTP 200）**、**`web/` のレイアウト編集 GUI フェーズ 5 も実装済み**を確認。残りは実機確認・外部手続き（SignPath / App Store 提出）・将来枠（Linux 対応・Phase 7・32bit/ARM64X 実配布・スクリーンリーダー実機検証等）。
+**更新: 2026-12-15（H-163〜H-167 将来枠一式＋全プラットフォームモデル DL ボタン＆配布リンク、および H-157〜H-162 を反映）**: **H-163〜H-167 で将来枠（Linux Fcitx5 対応・Phase 7 辞書 v4 符号付きコスト＆SudachiDict 負コスト対応・`CandidateReranker`/Laya 評価ベンチ・`dict-expand`・`export-finetune-data`・Windows 32bit `i686`/WoW64/ARM64X 配布準備）および全プラットフォーム（iOS / Android / macOS / Windows 設定 UI / Web `/support#models`）への 4 モデルダウンロードボタン・配布リンクをすべて実装・統合済み（`9d67601`〜`f29a021`、CI・実機確認待ち）**。それに先立ち H-157〜H-162（Phase 6 推論 abort / KV 接頭辞再利用 / 投機的デコード / GPU オフロード、英語自動判定 段階 2/3＋学習補正＋アプリ別上書き、次語予測 LLM 版、`style_pending`/`style_done` 全フロント配線、macOS/Windows/Android/iOS 残り一式、`/privacy` 確定デプロイ）も完了・全 CI（`CI #86`・`macOS frontend #52`・`android-check #31`・`ios-test #114`・`ios-testflight #89`）通過済み。残りは実機確認・外部手続き（SignPath 申請 / App Store 提出）のみ。
 
 **2026-11-22（0.1.19〜0.1.29。0.1.26 で第 2 波を追加）**: **第 2 波のうち、キーコンフィグ編集 UI（§4.6）と、辞書・学習の管理 UI（ユーザー辞書の一覧・登録・編集・削除・書き出し・取り込み、学習の統計、抑制語）を Windows の設定画面（Web UI）に実装した**（0.1.26。キー割当は 0.1.29 までに操作を作り直した。決定は `docs/decisions.md` H-137・H-138）。印は「**実装済み（H-137）**」「**実装済み（H-138）**」。**既定のキーとプリセットの割当は 0.1.19（H-120）から変わっていない**（`core/engine/src/keymap.rs`・`config/default.toml` は 0.1.19 以降の差分なしを確認）ので、§4.1・§4.4・§4.5 の表は現状どおり。
 
@@ -71,8 +71,8 @@
 | 投機的デコーディング・GPU オフロード | **実装済み（GPU オフロード `gpu_layers`: H-156、KV 接頭辞再利用＆投機的デコード: H-157）** | `core/infer/src/lib.rs`、`core/server/src/setup.rs`、`[conversion] speculative_decoding` / `gpu_layers` | 貪欲デコードと完全一致テスト通過 |
 | 曖昧入力: 抑制語の登録 UI、「もしかして」強度の画面、確定後の見直し（`retro_review`）の表示と置換 | **すべて実装済み（抑制語 UI: H-138/H-152、強度画面: H-159、`retro_review` 表示・置換: H-148 Windows / H-158 macOS / H-161 iOS。要実機確認）** | H-138・H-148・H-152・H-158・H-159・H-161 | コア・デスクトップ・iOS とも実装済み |
 | secure input / 停止アプリ時の学習順位抑止 | **実装済み（H-148）** | `core/engine/src/engine.rs`（`announce_session`）、`core/server/src/pipeline.rs`（`learning_scope`） | テスト `rank_secure.rs`・`session_context.rs` |
-| 辞書の半自動拡張・自前 fine-tune | 未（バックログ） | 設計書 Phase 7 以降 | |
-| Linux 対応 | 未（将来） | 設計書 §5.4・Phase 7 | |
+| 辞書の半自動拡張・自前 fine-tune・候補再ランク（Laya 等）・辞書コスト符号付き化 | **実装済み（H-164・H-165）** | `nagi-dict.bin` v4 符号付き `i16`、`CandidateReranker`/`LlamaReranker`/`rerank_bench`、`cargo xtask dict-expand`、`cargo xtask export-finetune-data` | 実 GGUF 評価・学習実行は利用環境側 |
+| Linux 対応 | **実装済み（H-163、CI・実機確認待ち）** | `frontend-linux/nagi-linux/`・`frontend-linux/fcitx5-nagi/`・`.github/workflows/linux-frontend.yml` | Fcitx5 C++20 アドオン + 共通 Rust クライアント |
 
 ### 2.2 macOS
 
@@ -88,8 +88,8 @@
 
 | 項目 | 状態 | 根拠 | ブロッカー |
 | --- | --- | --- | --- |
-| ARM64 版の実機確認 | 実機未確認 | H-107、`real-hardware-checklist.md` | 実機なし。x64 エミュレーションのアプリでは使えない（ARM64X は未着手） |
-| 32bit ホスト対応 | 未 | `progress.md` Windows 節 | |
+| ARM64 版の実機確認 | 実機未確認（**H-166 で ARM64X/WoW64 登録・実験ビルド準備まで実装**） | H-107・H-166、`real-hardware-checklist.md` | 実機なし |
+| 32bit ホスト対応 | **実装済み（H-166、CI・実機確認待ち）** | `i686-pc-windows-msvc` TSF DLL・WoW64 `SysWOW64\regsvr32.exe` 登録・`windows-release.yml` | |
 | 複数ホストでのエンジン共有（常駐ブローカー） | 見送り | H-39・H-43 §4、`progress.md` | 実測が先 |
 | 署名（Authenticode） | 未申請 | H-110・H-113 | 署名団体への申請が必要 |
 | 設定画面（第 2 波）: キーコンフィグ編集 UI、辞書・学習の管理 UI、曖昧入力の UI、設定の一括エクスポート/インポート | **すべて実装済み（H-137・H-138・H-148・H-159。要実機確認）** | H-97〜H-159、`core/settings-ui/` | 曖昧入力専用ページ・選択範囲からの単語登録（`WM_COPYDATA`）まで実装済み |
