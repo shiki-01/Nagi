@@ -16,6 +16,7 @@
 
 use crate::lexicon::Lexicon;
 use crate::spell::{SpellCosts, suggest_from};
+use nagi_romaji::top_row_letter_for_digit;
 use std::collections::HashMap;
 
 /// 同梱の修正表（`config/english_fixes.tsv`）
@@ -46,6 +47,9 @@ pub fn common_rank(lower: &str) -> Option<usize> {
 
 /// 語彙から補完の候補を取る件数（よく使う語の表で並べ替える前の数）
 const LEXICON_COMPLETION_POOL: usize = 64;
+
+/// 1 語に混ざった数字を、上フリックの誤爆とみなして直す最大個数
+pub const FLICK_DIGIT_MAX_PER_WORD: usize = 2;
 
 /// 候補を求める語の最大の長さ（これより長い語は打ったままだけを返す）
 pub const MAX_WORD_LEN: usize = 32;
@@ -289,6 +293,36 @@ impl Assistant<'_> {
         }
     }
 
+    /// QWERTY 上段の上フリックの数字誤爆（`5he` → `the`、`h3llo` → `hello`）の直し先。
+    ///
+    /// 英字と数字だけの語で、数字を [`top_row_letter_for_digit`] で上段の英字に戻した綴りが語彙・学習に
+    /// ある語のときだけ返す（自動修正の対象にもなる。直し先は 1 通りに決まるので得点差は見ない）。
+    /// 識別子や数値を直さないための条件（どれか欠けたら `None`）:
+    /// - 数字は 1〜[`FLICK_DIGIT_MAX_PER_WORD`] 個で、英字は 2 文字以上（`v2`・`a1`・`x86`・`3d` は対象外）
+    /// - 末尾にだけ数字が付く語ではない（`mp3`・`sha256`・`http2`・`utf8` は型番・規格名）
+    fn flick_digit_recovery(&self, word: &str) -> Option<String> {
+        let bytes = word.as_bytes();
+        let digits = bytes.iter().filter(|b| b.is_ascii_digit()).count();
+        let letters = bytes.iter().filter(|b| b.is_ascii_alphabetic()).count();
+        if digits == 0
+            || digits > FLICK_DIGIT_MAX_PER_WORD
+            || letters < 2
+            || digits + letters != bytes.len()
+            || bytes.len() > MAX_WORD_LEN
+            || bytes.iter().rev().take(digits).all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        let lower: String = word
+            .chars()
+            .map(|c| top_row_letter_for_digit(c).unwrap_or_else(|| c.to_ascii_lowercase()))
+            .collect();
+        let letters_only: String = word.chars().filter(char::is_ascii_alphabetic).collect();
+        let case = CasePattern::of(&letters_only);
+        (self.is_known(&lower) && case != CasePattern::Mixed)
+            .then(|| self.completion_text(&lower, case))
+    }
+
     /// `word` の候補を最大 `limit` 件（先頭の打ったままの語を含む）
     pub fn assist(&self, word: &str, limit: usize) -> Assist {
         if word.is_empty() || limit == 0 {
@@ -299,10 +333,14 @@ impl Assistant<'_> {
             kind: ItemKind::Typed,
         }];
         if !is_word(word) {
-            return Assist {
-                items,
-                autocorrect: None,
-            };
+            let autocorrect = self.flick_digit_recovery(word);
+            if let Some(text) = &autocorrect {
+                items.push(Item {
+                    text: text.clone(),
+                    kind: ItemKind::Correction,
+                });
+            }
+            return Assist { items, autocorrect };
         }
         let lower = word.to_ascii_lowercase();
         let case = CasePattern::of(word);
@@ -422,6 +460,47 @@ mod tests {
     use super::*;
     use crate::lexicon::LexiconBuilder;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn flick_digit_misfire_is_recovered() {
+        let lex = lexicon(&[
+            ("the", 5),
+            ("hello", 5),
+            ("work", 5),
+            ("receive", 10),
+            ("mpe", 5),
+        ]);
+        let costs = SpellCosts::default();
+        let a = Assistant {
+            lexicon: Some(&lex),
+            fixes: Fixes::builtin(),
+            learned: &NoLearned,
+            costs: &costs,
+        };
+        for (typed, fixed) in [
+            ("5he", "the"),
+            ("h3llo", "hello"),
+            ("w9rk", "work"),
+            ("r3ceive", "receive"),
+            ("5HE", "THE"),
+            ("5he", "the"),
+        ] {
+            let r = a.assist(typed, 6);
+            assert_eq!(r.autocorrect.as_deref(), Some(fixed), "{typed}");
+            assert_eq!(r.items[0].text, typed);
+            assert_eq!(r.items[1].text, fixed);
+        }
+        // 数字・識別子・型番・末尾の数字・数字が多すぎる語は直さない
+        for typed in [
+            "123", "2026", "v2", "a1", "x86", "mp3", "sha256", "http2", "3d", "5h3", "h3ll0o",
+        ] {
+            let r = a.assist(typed, 6);
+            assert_eq!(r.autocorrect, None, "{typed}");
+            assert_eq!(r.items.len(), 1, "{typed}");
+        }
+        // 語彙に無い綴りになる語は直さない
+        assert_eq!(a.assist("q3zz", 6).autocorrect, None);
+    }
 
     fn lexicon(words: &[(&str, u8)]) -> Lexicon {
         let mut b = LexiconBuilder::new();

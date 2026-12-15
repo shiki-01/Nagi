@@ -372,6 +372,31 @@ mod composing {
     }
 
     #[test]
+    fn flick_digit_misfire_gets_recovered_fuzzy_candidate() {
+        // 上段の上フリックの誤爆（`i` → `8`）: 打った通りは読みに残り、復元した読みの変換が「もしかして」
+        let mut e = engine(true);
+        type_romaji(&mut e, "kanj8");
+        let typed = e.snapshot("s").unwrap().preedit.text;
+        assert_eq!(typed, "かんj8");
+        assert_eq!(
+            e.composing_candidate_reading("s").as_deref(),
+            Some("かんj8")
+        );
+        let r = e.refresh_composing_candidates("s", &typed).expect("候補");
+        let items = r.candidates.expect("candidates").items;
+        let fuzzy = items
+            .iter()
+            .find(|i| i.surface == "感じ")
+            .unwrap_or_else(|| panic!("{items:?}"));
+        assert_eq!(fuzzy.sources, [CandidateSource::Fuzzy]);
+        assert_eq!(e.snapshot("s").unwrap().preedit.text, "かんj8");
+        // 補正が無効なら混ぜない
+        let mut off = engine(false);
+        type_romaji(&mut off, "kanj8");
+        assert_eq!(off.composing_candidate_reading("s"), None);
+    }
+
+    #[test]
     fn clean_input_has_no_fuzzy_in_composing_candidates() {
         let mut e = engine(true);
         type_romaji(&mut e, "kanji");

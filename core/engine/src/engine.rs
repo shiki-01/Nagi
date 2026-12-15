@@ -418,6 +418,9 @@ struct TypingSnapshot {
     strokes: Option<Vec<Stroke>>,
     flicks: Option<Vec<Option<(f32, f32)>>>,
     geometry: Option<Arc<SetLayoutGeometryParams>>,
+    /// QWERTY 上段の上フリックの数字誤爆を戻した読み（`5おうきょう` → `とうきょう`。`Composer::
+    /// flick_digit_recovered_reading`）。入力全体のときだけ
+    flick_recovered: Option<String>,
 }
 
 impl TypingSnapshot {
@@ -429,6 +432,9 @@ impl TypingSnapshot {
             strokes: whole.then(|| sess.composer.strokes()),
             flicks: whole.then(|| sess.composer.flicks()),
             geometry: sess.geometry.clone(),
+            flick_recovered: whole
+                .then(|| sess.composer.flick_digit_recovered_reading())
+                .flatten(),
         }
     }
 
@@ -503,6 +509,8 @@ fn is_rewriter_symbol(surface: &str, sources: &[CandidateSource], symbols: &[Str
 
 /// 入力中の候補の最大件数
 const COMPOSING_CANDIDATES_LIMIT: usize = 12;
+/// 上段の上フリックの数字誤爆の復元から混ぜる「もしかして」候補の最大数
+const FLICK_DIGIT_ITEMS: usize = 3;
 
 /// `partial_suggestions`（モバイル）での、読み全体を置き換える入力中の候補の最大件数。
 /// 一覧をスクロールして接頭辞・単語単位の候補へ降りていくため、通常の候補を多めに出す
@@ -1514,7 +1522,14 @@ impl Engine {
             return self
                 .config
                 .fuzzy_input
-                .then(|| sess.composer.leftover_reading())
+                .then(|| {
+                    sess.composer.leftover_reading().or_else(|| {
+                        // 上段の上フリックの数字誤爆（`5おうきょう`）: 打った通りを読みにして、復元した読みの
+                        // 変換を「もしかして」に混ぜる（`flick_digit_fuzzy_items`）
+                        let flick = sess.composer.flick_digit_recovered_reading();
+                        flick.map(|_| sess.composer.text())
+                    })
+                })
                 .flatten();
         }
         Some(pieces.iter().map(|p| p.text.as_str()).collect())
@@ -2043,6 +2058,13 @@ impl Engine {
                 }
             }
         }
+        if self.config.fuzzy_input
+            && let Some(recovered) = typing.flick_recovered.as_deref()
+        {
+            for c in self.flick_digit_fuzzy_items(recovered, &left) {
+                fuzzy.push((c.surface, total, c.reading));
+            }
+        }
         let mut corrections: Vec<(String, usize, Option<String>)> = Vec::new();
         for (surface, covers, corrected) in fuzzy {
             push(surface.clone(), covers, vec![CandidateSource::Fuzzy], limit);
@@ -2071,6 +2093,42 @@ impl Engine {
             }
         }
         items
+    }
+
+    /// 上段の上フリックの数字誤爆（`5おうきょう`）を戻した読み `recovered`（`とうきょう`）の変換候補を、
+    /// 曖昧入力の「もしかして」（出所 `Fuzzy`、補正後の読み付き）にしたもの（最大 [`FLICK_DIGIT_ITEMS`] 件）。
+    /// 元の入力（数字入りの打った通り）は呼び出し側が先頭に残すので、ここでは触れない
+    fn flick_digit_fuzzy_items(&self, recovered: &str, left: &str) -> Vec<BackendCandidate> {
+        let mut surfaces: Vec<String> = Vec::new();
+        let best: String = self
+            .backend
+            .convert_sentence(recovered, left)
+            .iter()
+            .map(|s| s.surface.as_str())
+            .collect();
+        surfaces.push(best);
+        surfaces.extend(
+            self.backend
+                .segment_candidates(recovered, left, FLICK_DIGIT_ITEMS)
+                .into_iter()
+                .filter(|c| !c.sources.contains(&CandidateSource::Fuzzy))
+                .map(|c| c.surface),
+        );
+        let mut out: Vec<BackendCandidate> = Vec::new();
+        for surface in surfaces {
+            if surface.is_empty() || out.iter().any(|c| c.surface == surface) {
+                continue;
+            }
+            out.push(BackendCandidate {
+                surface,
+                sources: vec![CandidateSource::Fuzzy],
+                reading: Some(recovered.to_string()),
+            });
+            if out.len() >= FLICK_DIGIT_ITEMS {
+                break;
+            }
+        }
+        out
     }
 
     /// 入力中の候補を選ぶ: 候補が置き換える読みの先頭部分を確定し、残りは入力中のまま続ける。
@@ -4191,15 +4249,27 @@ impl Engine {
     /// 補正は読み全体に対して働かないため。補正の候補が無ければ `None`（通常の変換に任せる）。
     /// 打った通りの読みが先頭の候補なので、そのまま確定すれば打った通りになる（自動置換はしない）
     fn start_converting_fuzzy(&self, sess: &Session) -> Option<Conv> {
-        let reading = sess.composer.leftover_reading()?;
         let left = tail_chars(&sess.left_context, LEFT_CONTEXT_CHARS);
-        let typing = TypingSnapshot::of(sess, &reading);
-        let fuzzy = self.backend.fuzzy_candidates(
-            &reading,
-            &typing.hint(),
-            &left,
-            COMPOSING_CANDIDATES_LIMIT,
-        );
+        let (reading, fuzzy) = match sess.composer.leftover_reading() {
+            Some(reading) => {
+                let typing = TypingSnapshot::of(sess, &reading);
+                let fuzzy = self.backend.fuzzy_candidates(
+                    &reading,
+                    &typing.hint(),
+                    &left,
+                    COMPOSING_CANDIDATES_LIMIT,
+                );
+                (reading, fuzzy)
+            }
+            // 上段の上フリックの数字誤爆（`5おうきょう`）: 復元した読みの変換が「もしかして」になる
+            None => {
+                let recovered = sess.composer.flick_digit_recovered_reading()?;
+                (
+                    sess.composer.text(),
+                    self.flick_digit_fuzzy_items(&recovered, &left),
+                )
+            }
+        };
         if fuzzy.is_empty() {
             return None;
         }

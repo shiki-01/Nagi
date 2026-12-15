@@ -395,6 +395,27 @@ impl Stroke {
     }
 }
 
+/// 上フリックの誤爆とみなす数字の最大個数（これを超える入力は数字が意図したものとみなす）
+pub const FLICK_DIGIT_MAX: usize = 3;
+
+/// QWERTY 上段（`q w e r t y u i o p`）の上フリックに割り当てた数字（`1 2 3 4 5 6 7 8 9 0`）の、
+/// 本来の英字。上段のキーを打つつもりで上フリックと判定された誤爆を戻す。数字以外は `None`
+pub const fn top_row_letter_for_digit(digit: char) -> Option<char> {
+    Some(match digit {
+        '1' => 'q',
+        '2' => 'w',
+        '3' => 'e',
+        '4' => 'r',
+        '5' => 't',
+        '6' => 'y',
+        '7' => 'u',
+        '8' => 'i',
+        '9' => 'o',
+        '0' => 'p',
+        _ => return None,
+    })
+}
+
 #[derive(Debug)]
 /// ローマ字入力バッファ・カーソル管理
 ///
@@ -402,6 +423,8 @@ impl Stroke {
 /// 保留中のローマ字はバッファに含めず、常にカーソル位置に付随する。
 pub struct Composer {
     converter: RomajiConverter,
+    /// 変換器と同じローマ字テーブル（上フリック数字の復元で打ち直すのに使う）
+    table: Arc<RomajiTable>,
     shift_letter: ShiftLetterMode,
     /// (文字, 種別, ローマ字の取りこぼしか)。3 つ目は、テーブルに当たらず素通しされた ASCII 小文字
     /// （Shift 入力や数字・literal モードの英字ではない）。Backspace の引き継ぎ（H-23）で使う
@@ -422,7 +445,8 @@ impl Composer {
     /// 新しい Composer を生成する
     pub fn new(table: Arc<RomajiTable>, shift_letter: ShiftLetterMode) -> Self {
         Composer {
-            converter: RomajiConverter::new(table),
+            converter: RomajiConverter::new(table.clone()),
+            table,
             shift_letter,
             chars: Vec::new(),
             keys: Vec::new(),
@@ -443,7 +467,8 @@ impl Composer {
     /// 保留中のローマ字は先に確定し、以降の入力から新しい設定を使う
     pub fn reconfigure(&mut self, table: Arc<RomajiTable>, shift_letter: ShiftLetterMode) {
         self.flush_pending();
-        self.converter = RomajiConverter::new(table);
+        self.converter = RomajiConverter::new(table.clone());
+        self.table = table;
         self.shift_letter = shift_letter;
     }
 
@@ -726,6 +751,56 @@ impl Composer {
         (leftovers > 0).then(|| self.chars.iter().map(|&(c, _, _)| c).collect())
     }
 
+    /// QWERTY 上段の上フリックの誤爆（`t` を打つつもりが `5`）で数字が混ざった入力を、数字を上段の英字
+    /// （[`top_row_letter_for_digit`]）に戻して打ち直した、ひらがなの読み。
+    ///
+    /// 安全条件（どれか欠けたら `None`）:
+    /// - 保留中のローマ字が無く、入力が実際の打鍵列から作られている（かな直接入力・復元した文字・
+    ///   Shift 入力・literal モード・数式の記号を含まない。打ち直して今のテキストと一致するかで確かめる）
+    /// - 数字は 1〜[`FLICK_DIGIT_MAX`] 個で、数字以外の打鍵が数字と同数以上ある
+    ///   （`123`・`2026ねん` は対象外。`k8`・`5ou` のような 1 打鍵＋数字は対象）
+    /// - 打ち直した結果が、1 文字以上のひらがな（と `ー`）だけで、未確定のローマ字や英字・数字が残らない
+    ///   （`5nin` → `tnin` のように読めなければ `None`）
+    pub fn flick_digit_recovered_reading(&self) -> Option<String> {
+        if self.has_pending() || self.literal_mode || self.chars.is_empty() {
+            return None;
+        }
+        let mut raw = String::new();
+        let mut fixed = String::new();
+        let (mut digits, mut others) = (0usize, 0usize);
+        for (i, &(ch, kind, leftover)) in self.chars.iter().enumerate() {
+            match kind {
+                PieceKind::Literal if ch.is_ascii_digit() => {
+                    digits += 1;
+                    raw.push(ch);
+                    fixed.push(top_row_letter_for_digit(ch)?);
+                }
+                PieceKind::Literal if !leftover => return None,
+                _ => {
+                    for s in self.keys[i].iter().filter(|s| s.ch.is_ascii()) {
+                        others += 1;
+                        raw.push(s.ch);
+                        fixed.push(s.ch);
+                    }
+                }
+            }
+        }
+        if digits == 0 || digits > FLICK_DIGIT_MAX || others < digits {
+            return None;
+        }
+        let replay = |input: &str| {
+            let mut c = Composer::new(self.table.clone(), self.shift_letter);
+            input.chars().for_each(|ch| c.insert_char(ch));
+            (!c.has_pending()).then(|| c.text())
+        };
+        if replay(&raw)? != self.text() {
+            return None;
+        }
+        let recovered = replay(&fixed)?;
+        let kana = |c: char| ('ぁ'..='ん').contains(&c) || c == 'ー';
+        (!recovered.is_empty() && recovered.chars().all(kana)).then_some(recovered)
+    }
+
     /// バッファを Piece 列で置き換える（エンジン再起動後の復元・変換取消用）
     ///
     /// 保留と literal_mode はクリアされる。`cursor` は文字数単位で、範囲外は末尾に丸める。
@@ -871,6 +946,67 @@ mod tests {
             c.insert_char(ch);
         }
         assert_eq!(c.leftover_reading(), None);
+    }
+
+    fn recovered(input: &str) -> Option<String> {
+        let (mut c, _) = setup_composer();
+        for ch in input.chars() {
+            c.insert_char(ch);
+        }
+        c.flick_digit_recovered_reading()
+    }
+
+    #[test]
+    fn flick_digit_recovery_restores_top_row_letters() {
+        assert_eq!(recovered("5oukyou").as_deref(), Some("とうきょう"));
+        assert_eq!(recovered("k8you").as_deref(), Some("きよう"));
+        assert_eq!(recovered("ky9u").as_deref(), Some("きょう"));
+        assert_eq!(recovered("t3s7t9").as_deref(), Some("てすと"));
+        assert_eq!(recovered("konn8chiwa").as_deref(), Some("こんいちわ"));
+        assert_eq!(recovered("k8").as_deref(), Some("き"));
+    }
+
+    #[test]
+    fn flick_digit_recovery_is_conservative() {
+        // 数字だけ・数式・数字が多すぎる・数字が意図したもの
+        assert_eq!(recovered("123"), None);
+        assert_eq!(recovered("2026"), None);
+        assert_eq!(recovered("1+2"), None);
+        assert_eq!(recovered("2026nen"), None);
+        // 数字が 3 個を超える・数字の方が多い
+        assert_eq!(recovered("5o6u7k8y"), None);
+        assert_eq!(recovered("55o"), None);
+        // 助数詞: 読みにならない（5nin → tnin）・数字がそのまま意図
+        assert_eq!(recovered("5nin"), None);
+        // Shift 入力・数字なし・保留中
+        assert_eq!(recovered("5Oukyou"), None);
+        assert_eq!(recovered("toukyou"), None);
+        assert_eq!(recovered("5ouk"), None);
+        // かな直接入力が混ざる
+        let (mut c, _) = setup_composer();
+        c.insert_char('5');
+        c.insert_char('お');
+        assert_eq!(c.flick_digit_recovered_reading(), None);
+    }
+
+    #[test]
+    fn flick_digit_recovery_follows_edits() {
+        let (mut c, _) = setup_composer();
+        for ch in "5oukyou".chars() {
+            c.insert_char(ch);
+        }
+        c.backspace();
+        assert_eq!(
+            c.flick_digit_recovered_reading().as_deref(),
+            Some("とうきょ")
+        );
+        c.insert_char('u');
+        assert_eq!(
+            c.flick_digit_recovered_reading().as_deref(),
+            Some("とうきょう")
+        );
+        c.clear();
+        assert_eq!(c.flick_digit_recovered_reading(), None);
     }
 
     fn insert_string(composer: &mut Composer, s: &str) {
