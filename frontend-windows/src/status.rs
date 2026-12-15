@@ -9,6 +9,35 @@ use nagi_protocol::{InputMode, NotifyLevel, StatusResult};
 
 use crate::supervisor::EngineEvent;
 
+/// スタイル変換の進行通知（`style_pending` / `style_done`）に応じたトースト制御
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StyleToast {
+    /// 変換中メッセージを出し続ける（完了・取り消しで隠す）
+    Show(String),
+    /// 変換完了・取り消し（変換中トーストが出ていれば隠す）
+    Hide,
+}
+
+/// スタイル変換の進行通知（`style_pending` / `style_done`）に対するトースト操作
+pub fn style_toast_for(event: &EngineEvent) -> Option<StyleToast> {
+    let EngineEvent::Notify(n) = event else {
+        return None;
+    };
+    match n.code.as_deref() {
+        Some("style_pending") => {
+            let trimmed = n.message.trim();
+            let msg = if trimmed.is_empty() {
+                "スタイル変換中…（Esc でキャンセル）".to_owned()
+            } else {
+                trimmed.to_owned()
+            };
+            Some(StyleToast::Show(msg))
+        }
+        Some("style_done") => Some(StyleToast::Hide),
+        _ => None,
+    }
+}
+
 /// エンジンのイベントのうち、利用者に知らせるべきものの文言。`None` なら知らせない
 pub fn toast_for(event: &EngineEvent) -> Option<String> {
     match event {
@@ -28,6 +57,17 @@ pub fn toast_for(event: &EngineEvent) -> Option<String> {
                         "{}。スタートメニューの「Nagi を更新」から適用できます",
                         n.message
                     ));
+                }
+                Some("style_pending") => {
+                    let trimmed = n.message.trim();
+                    return Some(if trimmed.is_empty() {
+                        "スタイル変換中…（Esc でキャンセル）".to_owned()
+                    } else {
+                        trimmed.to_owned()
+                    });
+                }
+                Some("style_done") => {
+                    return None;
                 }
                 _ => {}
             }
@@ -689,6 +729,29 @@ mod tests {
             ready,
             "メッセージ。スタートメニューの「Nagi を更新」から適用できます"
         );
+        let pending = EngineEvent::Notify(NotifyParams {
+            level: NotifyLevel::Info,
+            code: Some("style_pending".to_owned()),
+            message: "スタイル変換中…（Esc でキャンセル）".to_owned(),
+        });
+        assert_eq!(
+            style_toast_for(&pending),
+            Some(StyleToast::Show(
+                "スタイル変換中…（Esc でキャンセル）".to_owned()
+            ))
+        );
+        assert_eq!(
+            toast_for(&pending).as_deref(),
+            Some("スタイル変換中…（Esc でキャンセル）")
+        );
+        let done = EngineEvent::Notify(NotifyParams {
+            level: NotifyLevel::Info,
+            code: Some("style_done".to_owned()),
+            message: String::new(),
+        });
+        assert_eq!(style_toast_for(&done), Some(StyleToast::Hide));
+        assert_eq!(toast_for(&done), None);
+        assert_eq!(style_toast_for(&style), None);
     }
 
     #[test]

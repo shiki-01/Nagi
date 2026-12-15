@@ -121,6 +121,8 @@ final class KeyboardModel: ObservableObject {
     @Published private(set) var retroReviewSurface: String?
     /// 再変換（`exp.reconvert`）の対象になっているホストの選択文字列。チップを出さないときは nil
     @Published private(set) var reconvertTarget: String?
+    /// スタイル変換の進行中（`notify` の `style_pending`）。`style_done` で即消去する
+    @Published private(set) var stylePendingMessage: String?
     /// スタイル変換の失敗（`notify` の `style_error`）など、一時的なエラーバナー。自動消去後は nil
     @Published private(set) var styleErrorMessage: String?
     /// iOS 固有の設定（`ios-settings.json`。focusIn のたびに読み直す）。
@@ -266,11 +268,13 @@ final class KeyboardModel: ObservableObject {
     deinit {
         if let observer = pasteboardObserver { NotificationCenter.default.removeObserver(observer) }
         retroExpireWorkItem?.cancel()
+        stylePendingWorkItem?.cancel()
         styleErrorWorkItem?.cancel()
     }
 
     private var retroOffer = RetroReviewOffer()
     private var retroExpireWorkItem: DispatchWorkItem?
+    private var stylePendingWorkItem: DispatchWorkItem?
     private var styleErrorWorkItem: DispatchWorkItem?
 
     /// 現在のセッションに通知の受け取りを付け、実行環境を報告する（生成時・作り直し時）。
@@ -1269,6 +1273,7 @@ final class KeyboardModel: ObservableObject {
     func focusOut() {
         toggleState = nil
         dismissRetroReview()
+        dismissStylePending()
         dismissStyleError()
         DiagLog.log("focusOut")
         // 操作の途中で離れたとき、状態が残らないようにする
@@ -1453,6 +1458,7 @@ final class KeyboardModel: ObservableObject {
     func hostDocumentChanged() {
         DiagLog.log("document changed")
         dismissRetroReview()
+        dismissStylePending()
         dismissStyleError()
         applier.reset()
         discardCompositionState(contextDelay: 0)
@@ -1813,12 +1819,44 @@ extension KeyboardModel {
     }
 
     private func handleNotify(_ params: NotifyParams) {
-        if let message = StyleNotify.errorMessage(from: params) {
+        switch StyleNotify.bannerAction(from: params) {
+        case .showPending(let message):
+            DiagLog.log("notify style_pending")
+            showStylePending(message)
+        case .clearPending:
+            DiagLog.log("notify style_done")
+            dismissStylePending()
+        case .showError(let message):
             DiagLog.log("notify style_error: \(message)")
+            dismissStylePending()
             showStyleError(message)
-        } else if params.level != .info {
-            DiagLog.log("notify code=\(params.code ?? "-") level=\(params.level.rawValue)")
+        case nil:
+            if params.level != .info {
+                DiagLog.log("notify code=\(params.code ?? "-") level=\(params.level.rawValue)")
+            }
         }
+    }
+
+    func showStylePending(_ message: String) {
+        stylePendingWorkItem?.cancel()
+        stylePendingMessage = message
+        let item = DispatchWorkItem { [weak self] in
+            self?.stylePendingWorkItem = nil
+            self?.stylePendingMessage = nil
+        }
+        stylePendingWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + StyleNotify.pendingDisplayDuration, execute: item)
+    }
+
+    func dismissStylePending() {
+        stylePendingWorkItem?.cancel()
+        stylePendingWorkItem = nil
+        if stylePendingMessage != nil { stylePendingMessage = nil }
+    }
+
+    func cancelStyle() {
+        dismissStylePending()
+        send("cancelStyle") { $0.perform(.cancel) }
     }
 
     func showStyleError(_ message: String) {

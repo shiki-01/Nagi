@@ -112,7 +112,14 @@ public final class NagiIMEContext {
 
     /// EngineSupervisor のイベント（任意スレッドから来るので呼び出し側でメインへ移すこと）
     func handle(_ event: EngineEvent) {
-        if let message = StatusMessages.toast(for: event) { toast.show(message) }
+        if let banner = StatusMessages.styleBanner(for: event) {
+            switch banner {
+            case .show(let message): toast.showPersistent(message)
+            case .hide: toast.hidePersistent()
+            }
+        } else if let message = StatusMessages.toast(for: event) {
+            toast.show(message)
+        }
         switch event {
         case .updatePreedit(let p):
             controllers[p.session_id]?.value?.applyAsyncPreedit(p.preedit, revision: p.revision)

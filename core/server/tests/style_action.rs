@@ -94,31 +94,41 @@ fn ctrl_t_with_notes(s: &mut Server, id: i64) -> (Value, Vec<Value>) {
     (resp, parsed.collect())
 }
 
-/// 通知の行を集める（`method` が一致するもの）。`initial` に既に含まれていればそれを返し、
-/// なければ `timeout` まで `poll_notifications` を待つ
-fn wait_notes(s: &mut Server, initial: &[Value], method: &str, timeout: Duration) -> Vec<Value> {
-    let mut out: Vec<Value> = initial
-        .iter()
-        .filter(|v| v["method"] == method)
-        .cloned()
-        .collect();
-    if !out.is_empty() {
+/// `timeout` までに届いた通知（`initial` の分＋`poll_notifications`）をすべて集め、
+/// `stop` が真になるまで待つ
+fn collect_all_until<F: Fn(&[Value]) -> bool>(
+    s: &mut Server,
+    initial: &[Value],
+    timeout: Duration,
+    stop: F,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = initial.to_vec();
+    if stop(&out) {
         return out;
     }
     let until = Instant::now() + timeout;
     while Instant::now() < until {
         for line in s.poll_notifications() {
             let v: Value = serde_json::from_str(&line).unwrap();
-            if v["method"] == method {
-                out.push(v);
-            }
+            out.push(v);
         }
-        if !out.is_empty() {
+        if stop(&out) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     out
+}
+
+/// 通知の行を集める（`method` が一致するもの）。`initial` に既に含まれていればそれを返し、
+/// なければ `timeout` まで `poll_notifications` を待つ
+fn wait_notes(s: &mut Server, initial: &[Value], method: &str, timeout: Duration) -> Vec<Value> {
+    collect_all_until(s, initial, timeout, |out| {
+        out.iter().any(|v| v["method"] == method)
+    })
+    .into_iter()
+    .filter(|v| v["method"] == method)
+    .collect()
 }
 
 #[test]
@@ -144,9 +154,31 @@ fn success_arrives_as_update_preedit() {
     key(&mut s, 20, 'a');
     let (r, initial) = ctrl_t_with_notes(&mut s, 3);
     assert_eq!(r["result"]["consumed"], true);
-    let notes = wait_notes(&mut s, &initial, "update_preedit", Duration::from_secs(5));
+    let all = collect_all_until(&mut s, &initial, Duration::from_secs(5), |out| {
+        out.iter().any(|v| v["method"] == "update_preedit")
+            && out
+                .iter()
+                .any(|v| v["method"] == "notify" && v["params"]["code"] == "style_done")
+    });
+    let notes: Vec<&Value> = all
+        .iter()
+        .filter(|v| v["method"] == "update_preedit")
+        .collect();
     assert_eq!(notes.len(), 1, "update_preedit が 1 件届く");
     assert_eq!(notes[0]["params"]["preedit"]["text"], "本日");
+    let notifies: Vec<&Value> = all.iter().filter(|v| v["method"] == "notify").collect();
+    let codes: Vec<&str> = notifies
+        .iter()
+        .filter_map(|v| v["params"]["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["style_pending", "style_done"]);
+    assert_eq!(notifies[0]["params"]["level"], "info");
+    assert_eq!(
+        notifies[0]["params"]["message"],
+        "スタイル変換中…（Esc でキャンセル）"
+    );
+    assert_eq!(notifies[1]["params"]["level"], "info");
+    assert_eq!(notifies[1]["params"]["message"], "");
     let seen = mock.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].style_id, "formalize");
@@ -159,10 +191,17 @@ fn failure_arrives_as_notice_and_keeps_input() {
     key(&mut s, 2, 'k');
     key(&mut s, 20, 'a');
     let (_, initial) = ctrl_t_with_notes(&mut s, 3);
-    let notes = wait_notes(&mut s, &initial, "notify", Duration::from_secs(5));
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0]["params"]["code"], "style_error");
-    assert_eq!(notes[0]["params"]["message"], "モデルが未設定です");
+    let all = collect_all_until(&mut s, &initial, Duration::from_secs(5), |n| {
+        n.iter()
+            .any(|v| v["method"] == "notify" && v["params"]["code"] == "style_error")
+    });
+    let notes: Vec<&Value> = all.iter().filter(|v| v["method"] == "notify").collect();
+    let codes: Vec<&str> = notes
+        .iter()
+        .filter_map(|v| v["params"]["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["style_pending", "style_done", "style_error"]);
+    assert_eq!(notes[2]["params"]["message"], "モデルが未設定です");
     // 入力は失われない: 続けて確定すると元の読みが出る
     let r = call(
         &mut s,
@@ -190,12 +229,30 @@ fn cancel_while_running_discards_late_result() {
     key(&mut s, 2, 'k');
     key(&mut s, 20, 'a');
     let (_, initial) = ctrl_t_with_notes(&mut s, 3);
-    // 実行中に Esc でキャンセルしてから、結果を返させる
-    call(
-        &mut s,
-        json!({"jsonrpc":"2.0","id":4,"method":"perform_action","params":{
-            "session_id":"s","action":{"type":"cancel"}}}),
+    let start_codes: Vec<&str> = initial
+        .iter()
+        .filter(|v| v["method"] == "notify")
+        .filter_map(|v| v["params"]["code"].as_str())
+        .collect();
+    assert_eq!(start_codes, ["style_pending"]);
+    // 実行中に Esc でキャンセルすると即座に style_done が届く
+    let cancel_lines = s.handle_line(
+        &json!({"jsonrpc":"2.0","id":4,"method":"perform_action","params":{
+            "session_id":"s","action":{"type":"cancel"}}})
+        .to_string(),
     );
+    let cancel_notes: Vec<Value> = cancel_lines
+        .iter()
+        .skip(1)
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    let cancel_codes: Vec<&str> = cancel_notes
+        .iter()
+        .filter(|v| v["method"] == "notify")
+        .filter_map(|v| v["params"]["code"].as_str())
+        .collect();
+    assert_eq!(cancel_codes, ["style_done"]);
+    // ゲートを開放しても update_preedit や重複した style_done は届かない
     gate.store(true, Ordering::SeqCst);
     let notes = wait_notes(
         &mut s,
@@ -204,6 +261,11 @@ fn cancel_while_running_discards_late_result() {
         Duration::from_millis(500),
     );
     assert!(notes.is_empty(), "取り消した結果は届かない: {notes:?}");
+    let late_notes: Vec<Value> = collect_all_until(&mut s, &[], Duration::from_millis(100), |_| false)
+        .into_iter()
+        .filter(|v| v["method"] == "notify")
+        .collect();
+    assert!(late_notes.is_empty(), "重複通知は届かない: {late_notes:?}");
 }
 
 #[test]

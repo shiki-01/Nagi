@@ -69,4 +69,21 @@ final class UpdateSupportTests: XCTestCase {
         let n = NotifyParams(level: .warning, message: "モデルが見つかりません", code: "style_error")
         XCTAssertEqual(StatusMessages.toast(for: .notify(n)), "スタイル変換に失敗しました: モデルが見つかりません")
     }
+
+    func testStylePendingAndDoneBannerAndToast() {
+        let pending = NotifyParams(level: .info, message: "スタイル変換中…（Esc でキャンセル）", code: "style_pending")
+        XCTAssertEqual(
+            StatusMessages.styleBanner(for: .notify(pending)),
+            .show("スタイル変換中…（Esc でキャンセル）"))
+        XCTAssertEqual(StatusMessages.toast(for: .notify(pending)), "スタイル変換中…（Esc でキャンセル）")
+
+        let pendingEmpty = NotifyParams(level: .info, message: "", code: "style_pending")
+        XCTAssertEqual(
+            StatusMessages.styleBanner(for: .notify(pendingEmpty)),
+            .show("スタイル変換中…（Esc でキャンセル）"))
+
+        let done = NotifyParams(level: .info, message: "", code: "style_done")
+        XCTAssertEqual(StatusMessages.styleBanner(for: .notify(done)), .hide)
+        XCTAssertNil(StatusMessages.toast(for: .notify(done)))
+    }
 }

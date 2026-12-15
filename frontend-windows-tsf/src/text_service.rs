@@ -37,7 +37,8 @@ use nagi_windows::mode::{ModeSource, ModeSync, compartment_values, describe_chan
 use nagi_windows::process::SpawnHook;
 use nagi_windows::retro::{KeyDecision, OfferEnv, RETRO_TTL, RetroReview, popup_anchor};
 use nagi_windows::status::{
-    MenuCommand, MenuEntry, MenuTargets, PathEnv, ToastThrottle, toast_for,
+    MenuCommand, MenuEntry, MenuTargets, PathEnv, StyleToast, ToastThrottle, style_toast_for,
+    toast_for,
 };
 use nagi_windows::supervisor::EngineEvent;
 use nagi_windows::toast::{
@@ -1650,7 +1651,15 @@ impl Core {
     /// UI スレッドで呼ぶ。キーイベント内では同期（`Sync`）、隠しウィンドウ経由では文書ロック次第（`Deferred`）
     fn pump_events(&self, context: Option<&ITfContext>, timing: Timing) {
         for event in self.engine.drain_events(&self.session_id) {
-            if let Some(message) = toast_for(&event) {
+            if let Some(action) = style_toast_for(&event) {
+                match action {
+                    StyleToast::Show(message) if self.focused.get() => {
+                        self.toast.show_pending(&message);
+                    }
+                    StyleToast::Show(_) => {}
+                    StyleToast::Hide => self.toast.hide_pending(),
+                }
+            } else if let Some(message) = toast_for(&event) {
                 self.show_toast(&message);
             }
             match event {

@@ -1186,20 +1186,20 @@ private struct CandidateBar: View {
                     .foregroundColor(.red)
                     .lineLimit(2)
                 Spacer(minLength: 0)
+            } else if let stylePending = model.stylePendingMessage {
+                StyleBanner(
+                    message: stylePending,
+                    isError: false,
+                    dismissLabel: "スタイル変換をキャンセル",
+                    dismissIdentifier: "candidate.cancelStyle"
+                ) { model.cancelStyle() }
             } else if let styleError = model.styleErrorMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(.orange)
-                    Text(styleError)
-                        .font(.system(size: 12))
-                        .foregroundColor(Color(UIColor.label))
-                        .lineLimit(2)
-                    Spacer(minLength: 0)
-                    BarIconButton(
-                        systemName: "xmark", label: "エラー表示を閉じる", identifier: "candidate.dismissStyleError"
-                    ) { model.dismissStyleError() }
-                }
+                StyleBanner(
+                    message: styleError,
+                    isError: true,
+                    dismissLabel: "エラー表示を閉じる",
+                    dismissIdentifier: "candidate.dismissStyleError"
+                ) { model.dismissStyleError() }
             } else if ToolbarLogic.shouldShow(
                 hasPreedit: model.hasPreedit, candidatesEmpty: model.candidates.isEmpty, hasMessage: false
             ) {
@@ -1533,6 +1533,35 @@ private struct RetroReviewChip: View {
         )
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
+    }
+}
+
+/// スタイル変換の進行中・エラーバナー（候補バー内で表示）
+private struct StyleBanner: View {
+    let message: String
+    let isError: Bool
+    let dismissLabel: String
+    let dismissIdentifier: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "sparkles")
+                .font(.system(size: 13))
+                .foregroundColor(isError ? .orange : themeAccent)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundColor(Color(UIColor.label))
+                .lineLimit(2)
+                .accessibilityLabel(message)
+            Spacer(minLength: 0)
+            BarIconButton(
+                systemName: "xmark", label: dismissLabel, identifier: dismissIdentifier
+            ) { onDismiss() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(isError ? "スタイル変換エラー" : "スタイル変換")
     }
 }
 

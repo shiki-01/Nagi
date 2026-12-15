@@ -181,7 +181,14 @@ class ProtocolTest {
         assertNull(Protocol.parseResult(JSONObject("""{"consumed":true,"revision":4}"""))!!.state)
         val e = Protocol.parseNotification("notify", JSONObject("""{"level":"error","code":"style_error","message":"失敗"}"""))!!
         assertEquals("失敗", e.styleError)
+        assertEquals(false, e.styleRunning)
         assertFalse(e.consumed)
+        val pending = Protocol.parseNotification("notify", JSONObject("""{"level":"info","code":"style_pending","message":"スタイル変換中…（Esc でキャンセル）"}"""))!!
+        assertEquals(true, pending.styleRunning)
+        assertNull(pending.styleError)
+        val done = Protocol.parseNotification("notify", JSONObject("""{"level":"info","code":"style_done","message":""}"""))!!
+        assertEquals(false, done.styleRunning)
+        assertNull(done.styleError)
         assertNull(Protocol.parseNotification("notify", JSONObject("""{"level":"info","message":"x"}""")))
     }
 }

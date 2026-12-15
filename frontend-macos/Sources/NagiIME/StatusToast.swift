@@ -7,6 +7,7 @@ final class StatusToast: NSPanel {
     private let label = NSTextField(wrappingLabelWithString: "")
     private var hideWork: DispatchWorkItem?
     private var throttle = ToastThrottle()
+    private var isPersistent = false
     /// 表示時間（秒）
     var duration: TimeInterval = 4
 
@@ -47,7 +48,29 @@ final class StatusToast: NSPanel {
     /// `message` を出す。同じ文言は一定時間内に繰り返さない
     func show(_ message: String) {
         guard throttle.shouldShow(message) else { return }
-        label.stringValue = "Nagi: \(message)"
+        isPersistent = false
+        present(message, duration: duration)
+    }
+
+    /// 完了通知まで出し続けるメッセージ（`style_pending` 等。間引きしない）
+    func showPersistent(_ message: String) {
+        isPersistent = true
+        present(message, duration: 60)
+    }
+
+    /// `showPersistent` で出しているときだけ隠す
+    func hidePersistent() {
+        guard isPersistent else { return }
+        isPersistent = false
+        hideWork?.cancel()
+        hideWork = nil
+        orderOut(nil)
+    }
+
+    private func present(_ message: String, duration: TimeInterval) {
+        let display = "Nagi: \(message)"
+        label.stringValue = display
+        label.setAccessibilityLabel(display)
         label.preferredMaxLayoutWidth = 292
         let size = NSSize(width: 320, height: max(label.intrinsicContentSize.height + 20, 40))
         setContentSize(size)
@@ -57,7 +80,10 @@ final class StatusToast: NSPanel {
         orderFrontRegardless()
 
         hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.orderOut(nil) }
+        let work = DispatchWorkItem { [weak self] in
+            self?.isPersistent = false
+            self?.orderOut(nil)
+        }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }

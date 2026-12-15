@@ -165,11 +165,29 @@ impl Server {
         self
     }
 
+    /// 取り消された進行中スタイル変換について `style_done` 通知を積む
+    fn flush_style_cancellations(&self) {
+        let cancelled = self.engine_lock().take_style_cancellations();
+        for _ in 0..cancelled {
+            self.runtime.push_event(crate::runtime::Event {
+                level: nagi_protocol::methods::NotifyLevel::Info,
+                code: "style_done",
+                message: String::new(),
+            });
+        }
+    }
+
     /// エンジンが積んだスタイル変換の要求を、バックグラウンドのスレッドで実行する。
-    /// 完了したら結果を反映し、`update_preedit`（失敗時は加えて `notify`）を `event_hook` 経由で届ける。
+    /// 開始時に `style_pending` を、完了（成功・失敗・取り消し）時に `style_done` を通知する。
     /// 実行中に取り消された・古い結果は、エンジンが破棄する
     fn dispatch_style_requests(&self) {
+        self.flush_style_cancellations();
         while let Some(req) = self.engine_lock().take_style_request() {
+            self.runtime.push_event(crate::runtime::Event {
+                level: nagi_protocol::methods::NotifyLevel::Info,
+                code: "style_pending",
+                message: "スタイル変換中…（Esc でキャンセル）".to_string(),
+            });
             let engine = self.engine.clone();
             let runtime = self.runtime.clone();
             let style = self.style.clone();
@@ -195,6 +213,11 @@ impl Server {
                         candidates,
                     });
                 }
+                runtime.push_event(crate::runtime::Event {
+                    level: nagi_protocol::methods::NotifyLevel::Info,
+                    code: "style_done",
+                    message: String::new(),
+                });
                 if let Some(message) = outcome.error {
                     runtime.push_event(crate::runtime::Event {
                         level: nagi_protocol::methods::NotifyLevel::Warning,
@@ -269,6 +292,7 @@ impl Server {
         };
         // 初期化前は通知を出さない（フロントが受け取れる状態になってから）
         if self.initialized {
+            self.flush_style_cancellations();
             lines.extend(self.notifications());
             lines.extend(self.async_notifications());
         }

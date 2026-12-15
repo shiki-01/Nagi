@@ -103,6 +103,8 @@ internal data class EngineResult(
     val reconvertSelection: Boolean = false,
     /** スタイル変換の失敗（通知 `notify` の `style_error`）のメッセージ。なければ null */
     val styleError: String? = null,
+    /** スタイル変換の進行状態（`style_pending` なら true、`style_done`/`style_error` なら false、対象外は null） */
+    val styleRunning: Boolean? = null,
     /** エンジンの状態。応答に含まれないときは null（直前の状態のまま） */
     val state: StateKind? = null,
 ) {
@@ -120,6 +122,7 @@ internal data class EngineResult(
         mode = next.mode ?: mode,
         reconvertSelection = reconvertSelection || next.reconvertSelection,
         styleError = next.styleError ?: styleError,
+        styleRunning = next.styleRunning ?: styleRunning,
         state = next.state ?: state,
     )
 }
@@ -259,13 +262,17 @@ internal object Protocol {
                 candidates = parseCandidates(params.optJSONObject("candidates")),
                 revision = params.optInt("revision", 0),
             )
-            // スタイル変換の失敗。他の `notify`（警告・情報）は表示しない
-            "notify" ->
-                if (params.optString("code") == "style_error") {
-                    EngineResult(consumed = false, styleError = params.optString("message").ifEmpty { "スタイル変換に失敗しました" })
-                } else {
-                    null
-                }
+            // スタイル変換の進行通知と失敗。他の `notify`（警告・情報）は表示しない
+            "notify" -> when (params.optString("code")) {
+                "style_error" -> EngineResult(
+                    consumed = false,
+                    styleError = params.optString("message").ifEmpty { "スタイル変換に失敗しました" },
+                    styleRunning = false,
+                )
+                "style_pending" -> EngineResult(consumed = false, styleRunning = true)
+                "style_done" -> EngineResult(consumed = false, styleRunning = false)
+                else -> null
+            }
             else -> null
         }
     }

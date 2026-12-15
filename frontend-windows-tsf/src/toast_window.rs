@@ -70,6 +70,8 @@ pub struct ToastWindow {
     offset: Cell<nagi_windows::candidates::Point>,
     /// 設定から解決した見た目（次の表示から効く）
     style: Cell<CandidateStyle>,
+    /// `style_pending` の持続表示中か
+    pending: Cell<bool>,
 }
 
 impl Default for ToastWindow {
@@ -86,6 +88,7 @@ impl ToastWindow {
             paint: Cell::new(0),
             offset: Cell::new(nagi_windows::candidates::Point::default()),
             style: Cell::new(CandidateStyle::default()),
+            pending: Cell::new(false),
         }
     }
 
@@ -146,6 +149,24 @@ impl ToastWindow {
         );
     }
 
+    /// `message` を作業領域の隅に完了・取り消しまで（最長 60 秒）表示する
+    pub fn show_pending(&self, message: &str) {
+        let style = self.style.get();
+        self.present(
+            &format!("Nagi: {message}"),
+            Place::Corner(style.toast_position),
+            Duration::from_secs(60),
+        );
+        self.pending.set(true);
+    }
+
+    /// `show_pending` で表示中のときだけ隠す
+    pub fn hide_pending(&self) {
+        if self.pending.replace(false) {
+            self.hide();
+        }
+    }
+
     /// `text` を `anchor`（キャレットなどのスクリーン座標の矩形）の近くに、設定のモード表示の時間だけ表示する
     /// （モード切替ポップアップ）。表示中なら置き換えて、表示時間をやり直す
     pub fn show_near(&self, text: &str, anchor: Rect) {
@@ -172,6 +193,7 @@ impl ToastWindow {
     }
 
     fn present(&self, text: &str, place: Place, duration: Duration) {
+        self.pending.set(false);
         let Some(hwnd) = self.ensure_window() else {
             return;
         };
@@ -287,6 +309,7 @@ impl ToastWindow {
 
     /// 表示中なら隠す
     pub fn hide(&self) {
+        self.pending.set(false);
         let hwnd = self.hwnd.get();
         if !hwnd.is_invalid() {
             let _ = unsafe { KillTimer(Some(hwnd), TIMER_ID) };
@@ -296,6 +319,7 @@ impl ToastWindow {
 
     /// ウィンドウを壊す
     pub fn destroy(&self) {
+        self.pending.set(false);
         let hwnd = self.hwnd.replace(HWND::default());
         if !hwnd.is_invalid() {
             let _ = unsafe { KillTimer(Some(hwnd), TIMER_ID) };

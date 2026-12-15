@@ -363,6 +363,8 @@ struct Session {
     style_seq: u64,
     /// まだ `take_style_request` で取り出されていないスタイル変換の要求
     style_request: Option<crate::style::StyleRequest>,
+    /// 実行中のスタイル変換が取り消された（サーバーへ `style_done` を送る合図）
+    style_cancelled: bool,
 }
 
 impl Session {
@@ -643,6 +645,8 @@ pub struct Engine {
     extended_input_modes: bool,
     /// 利用者が `ToggleLive` でライブ変換を切っているか（実行中のエンジンの間だけ。設定の再読み込みでは変わらない）
     live_disabled: AtomicBool,
+    /// `end_session` で破棄された実行中スタイル変換の件数（`take_style_cancellations` で回収）
+    style_cancellations: usize,
 }
 
 /// ひらがな（小書き・濁点つきを含む）と長音符か
@@ -758,6 +762,7 @@ impl Engine {
             partial_suggestions: false,
             extended_input_modes: false,
             live_disabled: AtomicBool::new(false),
+            style_cancellations: 0,
         }
     }
 
@@ -936,6 +941,7 @@ impl Engine {
             style_run: None,
             style_seq: 0,
             style_request: None,
+            style_cancelled: false,
         }
     }
 
@@ -1012,7 +1018,7 @@ impl Engine {
     ) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
-        sess.style_run = None;
+        Self::cancel_style_run(&mut sess);
         sess.last_commit = None;
         let had_auto_space = std::mem::take(&mut sess.auto_space);
         let mut commit = String::new();
@@ -1463,8 +1469,7 @@ impl Engine {
         let mut sess = self.take_session(session_id);
         self.backend.cancel_pending();
         sess.origins.clear();
-        sess.style_run = None;
-        sess.style_request = None;
+        Self::cancel_style_run(&mut sess);
         sess.english_suppressed = false;
         sess.auto_english_promoted = None;
         let mut commit = String::new();
@@ -1484,8 +1489,7 @@ impl Engine {
         let mut sess = self.take_session(session_id);
         self.backend.cancel_pending();
         sess.origins.clear();
-        sess.style_run = None;
-        sess.style_request = None;
+        Self::cancel_style_run(&mut sess);
         sess.english_suppressed = false;
         sess.auto_english_promoted = None;
         sess.state = State::Direct;
@@ -2626,7 +2630,7 @@ impl Engine {
     ) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
         sess.origins.clear();
-        sess.style_run = None;
+        Self::cancel_style_run(&mut sess);
         sess.composer.clear();
         sess.state = State::Direct;
         sess.auto_space = false;
@@ -2680,7 +2684,7 @@ impl Engine {
     /// 再変換はできないが表示・編集はできる）
     pub fn reconvert(&mut self, session_id: &str, text: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
-        sess.style_run = None;
+        Self::cancel_style_run(&mut sess);
         let mut commit = String::new();
         self.commit_all(&mut sess, &mut commit);
         Self::drop_auto_space(&mut sess, &mut commit);
@@ -2809,7 +2813,12 @@ impl Engine {
 
     /// セッションを破棄する
     pub fn end_session(&mut self, session_id: &str) {
-        self.sessions.remove(session_id);
+        if let Some(mut s) = self.sessions.remove(session_id) {
+            Self::cancel_style_run(&mut s);
+            if s.style_cancelled {
+                self.style_cancellations += 1;
+            }
+        }
     }
 
     /// 完了通知に対応する変換中セッションの未操作のプリエディットを、最新の変換結果に差し替える。

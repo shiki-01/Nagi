@@ -805,6 +805,12 @@ class NagiImeService : InputMethodService(), KeyboardListener {
     }
 
     private fun applyNotification(r: EngineResult) {
+        // スタイル変換の進行通知（style_pending / style_done / style_error）は revision を持たない
+        r.styleRunning?.let {
+            styleRunning = it
+            keyboard?.setStyleRunning(it)
+            if (r.styleError == null && r.preedit == null) return
+        }
         // スタイル変換の失敗は revision を持たない通知。進行中の表示を消して知らせる
         r.styleError?.let {
             styleRunning = false

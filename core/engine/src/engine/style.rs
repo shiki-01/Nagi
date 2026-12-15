@@ -109,6 +109,26 @@ impl Engine {
         });
     }
 
+    /// 実行中のスタイル変換を取り消す。すでに `take_style_request` で取り出されて走っている
+    /// ジョブだった場合は `style_cancelled` を立て、`take_style_cancellations` で通知へ繋げる
+    pub(super) fn cancel_style_run(sess: &mut Session) {
+        let pending_was_taken = sess.style_request.take().is_none();
+        if sess.style_run.take().is_some() && pending_was_taken {
+            sess.style_cancelled = true;
+        }
+    }
+
+    /// 取り消された進行中スタイル変換の件数を取り出す（サーバーが `style_done` 通知を送るために使う）
+    pub fn take_style_cancellations(&mut self) -> usize {
+        let mut count = std::mem::take(&mut self.style_cancellations);
+        for s in self.sessions.values_mut() {
+            if std::mem::take(&mut s.style_cancelled) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// `Action::StyleAction(id)`。キーを消費したか（Direct は消費しない）を返す
     pub(super) fn start_style(&self, sess: &mut Session, style_id: String) -> bool {
         let (segments, range, from_composing) = match &mut sess.state {
@@ -159,8 +179,7 @@ impl Engine {
     /// 実行中のキー: `Cancel` は実行を取り消し、それ以外は消費して無視する
     pub(super) fn style_busy_key(sess: &mut Session, action: Option<&Action>) {
         if matches!(action, Some(Action::Cancel)) {
-            sess.style_run = None;
-            sess.style_request = None;
+            Self::cancel_style_run(sess);
         }
     }
 

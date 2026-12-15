@@ -1,8 +1,28 @@
 import Foundation
 import NagiClient
 
+/// スタイル変換の進行通知に応じたステータスパネル操作
+public enum StyleBannerAction: Equatable {
+    case show(String)
+    case hide
+}
+
 /// 利用者に見せる状態の文言（OS 非依存。テスト可能）。入力内容は含めない
 public enum StatusMessages {
+    /// スタイル変換の進行通知（`style_pending` / `style_done`）に応じた表示操作。対象外なら nil
+    public static func styleBanner(for event: EngineEvent) -> StyleBannerAction? {
+        guard case .notify(let n) = event else { return nil }
+        switch n.code {
+        case "style_pending":
+            let text = n.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .show(text.isEmpty ? "スタイル変換中…（Esc でキャンセル）" : text)
+        case "style_done":
+            return .hide
+        default:
+            return nil
+        }
+    }
+
     /// エンジンのイベントのうち、利用者に知らせるべきものの文言。nil なら知らせない
     public static func toast(for event: EngineEvent) -> String? {
         switch event {
@@ -10,6 +30,14 @@ public enum StatusMessages {
             // 起動時のアップデート確認（コアの `update.auto_check`）は info でも知らせる
             if n.code == "update_available" {
                 return "\(n.message)。入力メニューの「アップデートを確認…」から更新できます"
+            }
+            // スタイル変換の進行中（完了・キャンセル時は style_done で隠す）
+            if n.code == "style_pending" {
+                let text = n.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? "スタイル変換中…（Esc でキャンセル）" : text
+            }
+            if n.code == "style_done" {
+                return nil
             }
             // スタイル変換の失敗（元の文字列はそのまま残っている）
             if n.code == "style_error" {
