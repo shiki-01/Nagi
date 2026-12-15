@@ -33,4 +33,4 @@ pub use keymap_info::{
 };
 pub use keys::{KeyParseError, key_from_text, parse_key};
 pub use observer::{CommitContext, CommitObserver, CommittedSegment, ModeObserver};
-pub use style::{StyleApplyOutcome, StyleBackend, StyleRequest};
+pub use style::{CancelToken, StyleApplyOutcome, StyleBackend, StyleRequest};

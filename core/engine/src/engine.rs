@@ -57,18 +57,18 @@ pub enum InitialView {
     Segment,
 }
 
-/// 英語の自動判定の強さ（`input.auto_english.mode`）。段階 1（Space の候補に ASCII を足す）だけが
-/// 実装済みで、`Standard` と `Aggressive` は段階 2 以降の予約として `Conservative` と同じ動作
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// 英語の自動判定の強さ（`input.auto_english.mode`。`docs/plan-auto-english.md` §3）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum AutoEnglishMode {
     /// 判定しない（候補の並びは従来どおり）
     Off,
     /// 慎重（既定）。自信が高いときだけ候補の上位に ASCII を置く。自動では変えない
     #[default]
     Conservative,
-    /// 標準（予約。現状は `Conservative` と同じ）
+    /// 標準（段階 2）。自信が非常に高い（High）ときは変換の先頭候補を ASCII にし、そのまま確定できる
     Standard,
-    /// 積極的（予約。現状は `Conservative` と同じ）
+    /// 積極的（段階 3）。`Standard` に加え、入力中の候補（サジェスト）の先頭も ASCII にする。
+    /// かなに戻すには `ToHiragana`（F6）・`CycleForm` など
     Aggressive,
 }
 
@@ -163,6 +163,8 @@ pub struct EngineConfig {
     pub apps: AppsConfig,
     /// 英語の自動判定（`input.auto_english.mode`。H-51）
     pub auto_english: AutoEnglishMode,
+    /// アプリごとの英語の自動判定の上書き（`input.auto_english.app_overrides`。キーは小文字のアプリ識別子）
+    pub auto_english_apps: HashMap<String, AutoEnglishMode>,
     /// 英語の候補を選んで確定したとき、後ろに半角スペースを 1 つ足す（`input.auto_space_alpha`。H-74）。
     /// 続けて句読点を入力したら、足したスペースを消す
     pub auto_space_alpha: bool,
@@ -197,6 +199,7 @@ impl Default for EngineConfig {
             glide_input: false,
             apps: AppsConfig::default(),
             auto_english: AutoEnglishMode::default(),
+            auto_english_apps: HashMap::new(),
             auto_space_alpha: false,
             space_width: SpaceWidth::Half,
             persona: None,
@@ -302,6 +305,11 @@ struct Session {
     /// 戻したあと、次に文字が入力（追記）されるまで `live_convert` の結果を反映しない（G-46）。
     /// Space 変換・Enter 確定など明示操作には影響しない
     live_suppressed: bool,
+    /// 英語自動判定（段階 3）の入力中プレビューの抑制。F6・Esc・CycleForm 等でかなに戻したあと、
+    /// 次に文字が入力されるまで入力中の自動切替を止める
+    english_suppressed: bool,
+    /// 変換（Space）で段階 2/3 により先頭に置いた英語の打鍵列。かな等へ戻した・別候補を確定した判定に使う
+    auto_english_promoted: Option<String>,
     /// 直前の確定の記憶（`Action::UndoCommit` 用）
     last_commit: Option<LastCommit>,
     /// このキー処理で確定取消が成功した場合の `delete_before`（`finish` が読んで消費する）
@@ -700,8 +708,19 @@ fn form_candidates(reading: &str, raw: Option<&str>) -> Vec<(String, CandidateSo
 /// 英語の自動判定で、打鍵列 `raw` の ASCII 候補を動かす先の位置（`items` の添字）。動かさないなら `None`。
 /// 自信が高い（High）なら先頭の次、中程度（Mid）なら主要な候補の少し後ろ（3 番目）。現在の先頭候補
 /// （最初の Space で出るもの）は変えない。`main_len` は「形式の変換」を足す前の候補数
-fn english_slot(level: nagi_english::Level, main_len: usize) -> Option<usize> {
+fn english_slot(
+    level: nagi_english::Level,
+    main_len: usize,
+    mode: AutoEnglishMode,
+) -> Option<usize> {
+    if mode == AutoEnglishMode::Off {
+        return None;
+    }
     let target = match level {
+        // 段階 2 以上: 非常に高い自信なら先頭（そのまま確定できる）
+        nagi_english::Level::High if mode >= AutoEnglishMode::Standard => {
+            return (main_len >= 1).then_some(0);
+        }
         nagi_english::Level::High => 1,
         nagi_english::Level::Mid => 3,
         _ => return None,
@@ -893,6 +912,8 @@ impl Engine {
             origins: Vec::new(),
             live_conversion: None,
             live_suppressed: false,
+            english_suppressed: false,
+            auto_english_promoted: None,
             last_commit: None,
             pending_delete_before: None,
             auto_space: false,
@@ -1069,6 +1090,8 @@ impl Engine {
         sess.touch_toggle = None;
         sess.live_conversion = None;
         sess.live_suppressed = false;
+        sess.english_suppressed = false;
+        sess.auto_english_promoted = None;
         sess.composer.clear();
         let mut chars = top.chars();
         if let Some(first) = chars.next() {
@@ -1230,9 +1253,10 @@ impl Engine {
 
     /// 変換中なら、注目文節の候補一覧を作って表示状態にする
     fn show_candidates(&self, sess: &mut Session) {
+        let mode = self.converting_auto_english(sess);
         if let State::Converting(conv) = &mut sess.state {
             let focus = conv.focus;
-            self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, focus);
+            self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, focus, mode);
             conv.visible = true;
         }
     }
@@ -1437,8 +1461,12 @@ impl Engine {
     /// フォーカスを失った: 表示中の surface を確定して Direct へ戻る
     pub fn focus_out(&mut self, session_id: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
+        self.backend.cancel_pending();
         sess.origins.clear();
         sess.style_run = None;
+        sess.style_request = None;
+        sess.english_suppressed = false;
+        sess.auto_english_promoted = None;
         let mut commit = String::new();
         self.commit_all(&mut sess, &mut commit);
         Self::drop_auto_space(&mut sess, &mut commit);
@@ -1454,8 +1482,12 @@ impl Engine {
     /// 未確定状態を破棄して Direct へ戻る（確定はしない）
     pub fn reset(&mut self, session_id: &str) -> ProcessKeyResult {
         let mut sess = self.take_session(session_id);
+        self.backend.cancel_pending();
         sess.origins.clear();
         sess.style_run = None;
+        sess.style_request = None;
+        sess.english_suppressed = false;
+        sess.auto_english_promoted = None;
         sess.state = State::Direct;
         sess.composer.clear();
         sess.auto_space = false;
@@ -1489,12 +1521,62 @@ impl Engine {
             .or_else(|| self.english_only_reading(sess))
     }
 
+    /// アプリ別の指定（`input.auto_english.app_overrides`）を加味した、このセッションでの実効モード
+    fn effective_auto_english_for(&self, app_id: Option<&str>) -> AutoEnglishMode {
+        if let Some(app) = app_id {
+            let lower = app.to_lowercase();
+            if let Some(&mode) = self.config.auto_english_apps.get(&lower).or_else(|| {
+                self.config
+                    .auto_english_apps
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(app))
+                    .map(|(_, v)| v)
+            }) {
+                return mode;
+            }
+        }
+        self.config.auto_english
+    }
+
+    fn effective_auto_english(&self, sess: &Session) -> AutoEnglishMode {
+        self.effective_auto_english_for(sess.app_id.as_deref())
+    }
+
+    /// 変換中・サジェスト候補用の実効モード。入力中に英語プレビューを明示的に戻した直後は `Conservative` に抑える
+    fn converting_auto_english(&self, sess: &Session) -> AutoEnglishMode {
+        let mode = self.effective_auto_english(sess);
+        if sess.english_suppressed && mode >= AutoEnglishMode::Standard {
+            AutoEnglishMode::Conservative
+        } else {
+            mode
+        }
+    }
+
+    /// 段階 3（`Aggressive`）: 入力中（Composing）にローマ字にならなかった ASCII が残る入力で、
+    /// 英語の確信度が `High` なら `(raw, japanese)` を返す。入力中プレビューの切り替えに使う
+    fn composing_auto_english(&self, sess: &Session) -> Option<(String, String)> {
+        if self.effective_auto_english(sess) != AutoEnglishMode::Aggressive
+            || !matches!(sess.state, State::Composing)
+            || sess.mode != InputMode::Hiragana
+            || sess.english_suppressed
+            || sess.composer.cursor() != sess.composer.len()
+        {
+            return None;
+        }
+        if !sess.composer.text().bytes().any(|b| b.is_ascii_lowercase()) {
+            return None;
+        }
+        let (raw, japanese) = self.english_typing(sess)?;
+        (self.backend.english_level(&raw, &japanese) == nagi_english::Level::High)
+            .then_some((raw, japanese))
+    }
+
     /// 英語の自動判定（入力中の候補）の対象になりうる打鍵列。保留中のローマ字を含む打鍵列 `raw`
     /// （小文字の ASCII 3 文字以上）と、日本語として読んだかな `reading`（保留の n は ん）。
     /// 実際の打鍵列を打ち直して、いまの入力と一致するときだけ（かな直接入力・フリック・数字・Shift 入力を含む
     /// 入力は対象外）。判定そのものはここでは行わない（キー入力の経路を軽く保つ）
     fn english_typing(&self, sess: &Session) -> Option<(String, String)> {
-        if self.config.auto_english == AutoEnglishMode::Off
+        if self.effective_auto_english(sess) == AutoEnglishMode::Off
             || !matches!(sess.state, State::Composing)
         {
             return None;
@@ -1634,11 +1716,18 @@ impl Engine {
             return self.compute_literal_composing_items(reading);
         }
         let english = self.english_typing(sess);
+        let auto_mode = self.converting_auto_english(sess);
         if self.japanese_candidate_reading(sess).as_deref() == Some(reading) {
             let typing = TypingSnapshot::of(sess, reading);
             let mut items = self.compute_composing_items(reading, &sess.left_context, &typing);
             if let Some((raw, japanese)) = &english {
-                self.insert_english_item(&mut items, raw, japanese, reading.chars().count());
+                self.insert_english_item(
+                    &mut items,
+                    raw,
+                    japanese,
+                    reading.chars().count(),
+                    auto_mode,
+                );
             }
             self.insert_loanword_items(&mut items, reading);
             // 末尾に置く設定のときは、接頭辞の候補まで並べたあとに足す
@@ -1668,7 +1757,7 @@ impl Engine {
                     sources: vec![CandidateSource::Kana],
                     reading: None,
                 });
-                self.insert_english_item(&mut items, raw, japanese, total);
+                self.insert_english_item(&mut items, raw, japanese, total, auto_mode);
                 if items.len() < 2 {
                     items.clear();
                 }
@@ -1711,8 +1800,11 @@ impl Engine {
         }
     }
 
-    /// 英語の自動判定（段階 1、入力中の候補）: 打鍵列 `raw` の判定が High なら先頭の次（2 番目）、
-    /// Mid なら主要な候補の後ろ（ひらがな・カタカナの前）に、その ASCII を足す。先頭は動かさない。
+    /// 英語の自動判定（入力中の候補）: 打鍵列 `raw` の判定に応じた位置に ASCII を足す:
+    /// - 段階 3（`Aggressive`）かつ High: 先頭（index 0）
+    /// - 段階 1/2 かつ High: 先頭の次（index 1）
+    /// - Mid: 主要な候補の後ろ（ひらがな・カタカナの前）
+    ///
     /// Low 以下は足さない（日本語として引ける読みはバックエンドが `english_level` の中で除く）。
     /// `japanese` は同じ打鍵列を日本語として読んだかな、`total` は候補が置き換える読みの文字数
     fn insert_english_item(
@@ -1721,9 +1813,16 @@ impl Engine {
         raw: &str,
         japanese: &str,
         total: usize,
+        mode: AutoEnglishMode,
     ) {
+        if mode == AutoEnglishMode::Off {
+            return;
+        }
         let level = self.backend.english_level(raw, japanese);
+        let promote_first =
+            mode == AutoEnglishMode::Aggressive && level == nagi_english::Level::High;
         let slot = match level {
+            nagi_english::Level::High if promote_first => 0,
             nagi_english::Level::High => 1.min(items.len()),
             nagi_english::Level::Mid => items
                 .iter()
@@ -1732,8 +1831,8 @@ impl Engine {
             _ => return,
         };
         items.retain(|i| !(i.surface == raw && i.covers == total));
-        // 先頭は動かさない
-        let slot = slot.clamp(1.min(items.len()), items.len());
+        let min_slot = if promote_first { 0 } else { 1.min(items.len()) };
+        let slot = slot.clamp(min_slot, items.len());
         items.insert(
             slot,
             ComposingItem {
@@ -2185,6 +2284,14 @@ impl Engine {
         let covers = item.covers.min(total);
         let prefix: String = reading.chars().take(covers).collect();
         let literal = self.composing_is_literal(sess);
+        let english_preview = (covers >= total && !literal)
+            .then(|| self.composing_auto_english(sess))
+            .flatten()
+            .map(|(raw, _)| raw);
+        let english_raw = (covers >= total && !literal)
+            .then(|| self.english_typing(sess))
+            .flatten()
+            .map(|(raw, _)| raw);
         if !literal
             && item.sources == [CandidateSource::Fuzzy]
             && let Some(corrected) = &item.reading
@@ -2206,12 +2313,22 @@ impl Engine {
                 }],
             );
         }
+        if let Some(raw) = &english_raw
+            && item.surface == *raw
+        {
+            self.observe_auto_english(sess, raw, true);
+        } else if let Some(raw) = &english_preview
+            && item.surface != *raw
+        {
+            self.observe_auto_english(sess, raw, false);
+        }
         let before_len = commit.len();
         commit.push_str(&item.surface);
         sess.live_conversion = None;
         sess.composing_cands = None;
         sess.touch_toggle = None;
         sess.live_suppressed = false;
+        sess.english_suppressed = false;
         if covers >= total {
             if !literal && self.config.auto_space_alpha && is_english_surface(&item.surface) {
                 commit.push(' ');
@@ -2278,16 +2395,19 @@ impl Engine {
             self.select_composing(&mut sess, index as usize, &mut commit);
         } else if let State::Converting(conv) = &mut sess.state {
             let f = conv.focus;
-            self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f);
-            let index = index as usize;
-            if let Some(set) = conv.segments[f].candidates.as_mut()
-                && index < set.items.len()
-            {
-                set.selected = index;
-                let surface = set.items[index].surface.clone();
-                conv.segments[f].surface = surface;
+            let mode = self.converting_auto_english(&sess);
+            if let State::Converting(conv) = &mut sess.state {
+                self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f, mode);
+                let index = index as usize;
+                if let Some(set) = conv.segments[f].candidates.as_mut()
+                    && index < set.items.len()
+                {
+                    set.selected = index;
+                    let surface = set.items[index].surface.clone();
+                    conv.segments[f].surface = surface;
+                }
+                conv.visible = false;
             }
-            conv.visible = false;
         }
         let result = self.finish(&mut sess, true, commit);
         self.sessions.insert(session_id.to_string(), sess);
@@ -2607,6 +2727,7 @@ impl Engine {
     ) -> Option<ProcessKeyResult> {
         let mut sess = self.take_session(session_id);
         let old_left = sess.left_context.clone();
+        let old_app = sess.app_id.clone();
         if let Some(app) = &ctx.app_id
             && sess.app_id.as_ref() != Some(app)
         {
@@ -2661,15 +2782,25 @@ impl Engine {
         // app_id・secure_input が変わった後の状況を伝える（続く finish の再計算に効く）
         self.announce_session(&sess);
         let mut result = None;
-        if sess.left_context != old_left
-            && matches!(sess.state, State::Composing)
-            && sess.composing_cands.take().is_some()
+        let app_changed = sess.app_id != old_app;
+        if (sess.left_context != old_left || app_changed) && matches!(sess.state, State::Composing)
         {
-            sess.suggest_selected = None;
-            result = Some(self.finish(&mut sess, false, String::new()));
+            let mut invalidated = sess.composing_cands.take().is_some();
+            if invalidated {
+                sess.suggest_selected = None;
+            }
+            if app_changed
+                && self.effective_auto_english(&sess)
+                    != self.effective_auto_english_for(old_app.as_deref())
+            {
+                invalidated = true;
+            }
+            if invalidated {
+                result = Some(self.finish(&mut sess, false, String::new()));
+            }
         }
         self.sessions.insert(session_id.to_string(), sess);
-        result.filter(|r| r.candidates.is_some())
+        result.filter(|r| r.candidates.is_some() || r.preedit.is_some())
     }
 
     /// セッションを破棄する
@@ -3041,6 +3172,7 @@ impl Engine {
         {
             sess.live_conversion = None;
             sess.live_suppressed = false;
+            sess.english_suppressed = false;
             sess.composer.begin_literal_run(stroke.ch);
             sess.passthrough_run = true;
             sess.state = State::Composing;
@@ -3051,8 +3183,11 @@ impl Engine {
         if sess.composer.cursor() != sess.composer.len() || matches!(sess.state, State::Direct) {
             sess.live_conversion = None;
         }
-        // 文字の入力（追記）でライブ変換の抑制を解く（G-46）
+        // 新しい入力が来たら、進行中だった前回変換の推論は不要なので打ち切る
+        self.backend.cancel_pending();
+        // 文字の入力（追記）でライブ変換・段階 3 英語の抑制を解く（G-46）
         sess.live_suppressed = false;
+        sess.english_suppressed = false;
         sess.composer.insert_stroke(stroke);
         sess.state = State::Composing;
     }
@@ -3061,14 +3196,18 @@ impl Engine {
         match action {
             Action::Backspace => {
                 // 表示中の変換（固定部分を含む）はすべて破棄し、ひらがなに戻してから1文字削除する
+                self.backend.cancel_pending();
                 sess.live_conversion = None;
                 sess.live_suppressed = true;
+                sess.english_suppressed = true;
                 sess.composer.backspace();
                 self.leave_if_empty(sess);
             }
             Action::DeleteForward => {
+                self.backend.cancel_pending();
                 sess.live_conversion = None;
                 sess.live_suppressed = true;
+                sess.english_suppressed = true;
                 sess.composer.delete();
                 self.leave_if_empty(sess);
             }
@@ -3081,13 +3220,19 @@ impl Engine {
             Action::MoveCursorHome => sess.composer.move_home(),
             Action::MoveCursorEnd => sess.composer.move_end(),
             Action::Cancel => {
+                self.backend.cancel_pending();
                 if Self::live_displays_conversion(sess) {
                     // ライブ変換の表示中は、変換だけを破棄してひらがな表示に戻す（G-45）
                     sess.live_conversion = None;
                     sess.live_suppressed = true;
+                } else if let Some((raw, _)) = self.composing_auto_english(sess) {
+                    // 段階 3 の入力中英語プレビュー中は、英語表示だけを破棄してかなへ戻す
+                    sess.english_suppressed = true;
+                    self.observe_auto_english(sess, &raw, false);
                 } else {
                     sess.composer.clear();
                     sess.live_conversion = None;
+                    sess.english_suppressed = false;
                     sess.state = State::Direct;
                 }
             }
@@ -3097,18 +3242,32 @@ impl Engine {
             Action::Predict => self.predict(sess),
             Action::SuggestNext | Action::SuggestPrev => self.select_suggest(sess, action),
             Action::ToKatakana => self.start_converting(sess, Start::Katakana),
-            Action::ToHiragana => self.start_converting(sess, Start::Hiragana),
+            Action::ToHiragana => {
+                if let Some((raw, _)) = self.composing_auto_english(sess) {
+                    self.observe_auto_english(sess, &raw, false);
+                    sess.english_suppressed = true;
+                    self.revert_composing_english_to_hiragana(sess);
+                } else {
+                    self.start_converting(sess, Start::Hiragana);
+                }
+            }
             Action::ToHankakuKana => self.start_converting(sess, Start::HankakuKana),
             Action::ToZenkakuAlnum => self.start_converting(sess, Start::ZenkakuAlnum),
             Action::ToHankakuAlnum => self.start_converting(sess, Start::HankakuAlnum),
             // 入力中に見えている表記（ひらがな、カタカナ系のモードならそのカナ）の次の形にする
             Action::CycleForm => {
-                let next = match sess.mode {
-                    InputMode::Katakana => Start::HankakuKana,
-                    InputMode::HankakuKatakana => Start::Hiragana,
-                    _ => Start::Katakana,
-                };
-                self.start_converting(sess, next);
+                if let Some((raw, _)) = self.composing_auto_english(sess) {
+                    self.observe_auto_english(sess, &raw, false);
+                    sess.english_suppressed = true;
+                    self.revert_composing_english_to_hiragana(sess);
+                } else {
+                    let next = match sess.mode {
+                        InputMode::Katakana => Start::HankakuKana,
+                        InputMode::HankakuKatakana => Start::Hiragana,
+                        _ => Start::Katakana,
+                    };
+                    self.start_converting(sess, next);
+                }
             }
             Action::ConvertSelection => self.start_converting(sess, Start::Convert),
             Action::NextPage => self.page_suggest(sess, 1),
@@ -3272,6 +3431,7 @@ impl Engine {
 
     /// Escape: 複数文節選択中はまず選択だけ解除する。選択していなければ Composing へ戻る
     fn cancel_converting(&self, sess: &mut Session) {
+        self.backend.cancel_pending();
         let cleared = if let State::Converting(conv) = &mut sess.state {
             conv.range_anchor.take().is_some()
         } else {
@@ -3364,46 +3524,60 @@ impl Engine {
     fn commit_all(&self, sess: &mut Session, commit: &mut String) {
         let before_len = commit.len();
         let mut notified = false;
+        let auto_eng_composing = self.composing_auto_english(sess);
+        let promoted = sess.auto_english_promoted.take();
         let pieces = match std::mem::replace(&mut sess.state, State::Direct) {
             State::Direct => None,
             State::Composing => {
-                // 表示中のライブ変換結果（`build_preedit` と同じ条件）。flush 前の reading で照合する
-                let displayed_pieces = sess.composer.pieces();
-                let displayed_reading: String =
-                    displayed_pieces.iter().map(|p| p.text.as_str()).collect();
-                let live = Self::live_view(sess, &displayed_pieces);
-                sess.live_conversion = None;
-                sess.composer.flush_pending();
-                let pieces = sess.composer.pieces();
-                let flushed_text = sess.composer.text();
-                match live {
-                    // 保留（単独の n 等）の flush が末尾にだけ足された場合は、その分を後ろに付ける。
-                    // カーソルが途中で flush 分が途中に入った場合は対応を取れないので読みで確定する
-                    Some(v) if flushed_text.starts_with(&displayed_reading) => {
-                        // 学習するのは変換済みの固定部分だけ（追記分は未変換のかな）
-                        self.notify_commit(sess, &v.fixed);
-                        notified = true;
-                        for s in v.fixed.iter().chain(&v.tail) {
-                            commit.push_str(&self.committed_surface(s));
+                sess.english_suppressed = false;
+                if let Some((raw, _)) = auto_eng_composing {
+                    sess.live_conversion = None;
+                    sess.composer.flush_pending();
+                    let pieces = sess.composer.pieces();
+                    self.observe_auto_english(sess, &raw, true);
+                    commit.push_str(&raw);
+                    (!pieces.is_empty()).then_some(pieces)
+                } else {
+                    // 表示中のライブ変換結果（`build_preedit` と同じ条件）。flush 前の reading で照合する
+                    let displayed_pieces = sess.composer.pieces();
+                    let displayed_reading: String =
+                        displayed_pieces.iter().map(|p| p.text.as_str()).collect();
+                    let live = Self::live_view(sess, &displayed_pieces);
+                    sess.live_conversion = None;
+                    sess.composer.flush_pending();
+                    let pieces = sess.composer.pieces();
+                    let flushed_text = sess.composer.text();
+                    match live {
+                        // 保留（単独の n 等）の flush が末尾にだけ足された場合は、その分を後ろに付ける。
+                        // カーソルが途中で flush 分が途中に入った場合は対応を取れないので読みで確定する
+                        Some(v) if flushed_text.starts_with(&displayed_reading) => {
+                            // 学習するのは変換済みの固定部分だけ（追記分は未変換のかな）
+                            self.notify_commit(sess, &v.fixed);
+                            notified = true;
+                            for s in v.fixed.iter().chain(&v.tail) {
+                                commit.push_str(&self.committed_surface(s));
+                            }
+                            let rest = &flushed_text[displayed_reading.len()..];
+                            if !rest.is_empty() || !v.tail.is_empty() {
+                                // 未変換のかなが続くので、最後の語は変換済みの語ではない
+                                sess.last_word = None;
+                                Self::discard_recent_commits(sess);
+                            }
+                            commit.push_str(rest);
                         }
-                        let rest = &flushed_text[displayed_reading.len()..];
-                        if !rest.is_empty() || !v.tail.is_empty() {
-                            // 未変換のかなが続くので、最後の語は変換済みの語ではない
-                            sess.last_word = None;
-                            Self::discard_recent_commits(sess);
-                        }
-                        commit.push_str(rest);
+                        _ => commit.push_str(&self.committed_pieces_text(
+                            sess.mode,
+                            &pieces,
+                            &flushed_text,
+                        )),
                     }
-                    _ => commit.push_str(&self.committed_pieces_text(
-                        sess.mode,
-                        &pieces,
-                        &flushed_text,
-                    )),
+                    (!pieces.is_empty()).then_some(pieces)
                 }
-                (!pieces.is_empty()).then_some(pieces)
             }
             State::Converting(conv) => {
+                sess.english_suppressed = false;
                 self.notify_commit(sess, &conv.segments);
+                self.notify_converting_auto_english(sess, &conv.segments, promoted);
                 notified = true;
                 let pieces: Vec<Piece> = conv
                     .segments
@@ -3566,6 +3740,8 @@ impl Engine {
         conv.visible = false;
         // 学習の左文脈は確定前の Surrounding Text（`commit_all` と同じ）
         self.notify_commit(sess, &committed);
+        let promoted = sess.auto_english_promoted.take();
+        self.notify_converting_auto_english(sess, &committed, promoted);
         let surface: String = committed
             .iter()
             .map(|s| self.committed_surface(s))
@@ -3843,6 +4019,65 @@ impl Engine {
         observer.on_fuzzy_adopted(&ctx, typed, corrected);
     }
 
+    /// 英語の自動判定での確定・かな戻しを observer へ通知する
+    fn observe_auto_english(&self, sess: &Session, raw: &str, english: bool) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        if raw.len() < 3 || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+            return;
+        }
+        let ctx = CommitContext {
+            session_id: &sess.id,
+            app_id: sess.app_id.as_deref(),
+            secure_input: sess.effective_secure_input(),
+        };
+        observer.on_auto_english(&ctx, raw, english);
+    }
+
+    /// 変換中の確定文節に英語候補の確定または自動昇格後の日本語選択があれば学習へ通知する
+    fn notify_converting_auto_english(
+        &self,
+        sess: &Session,
+        segments: &[Segment],
+        promoted: Option<String>,
+    ) {
+        let mut offset = 0usize;
+        let whole: String = segments.iter().map(|s| s.reading.as_str()).collect();
+        let mut matched_promoted = false;
+        for seg in segments {
+            let seg_len = seg.reading.chars().count();
+            if seg.kind == SegmentKind::Japanese {
+                let raw = promoted
+                    .as_deref()
+                    .filter(|p| seg.surface == *p)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        (whole == sess.raw_map.reading)
+                            .then(|| sess.raw_map.raw_for(offset, &seg.reading))
+                            .flatten()
+                    });
+                if let Some(raw) = raw
+                    && raw.len() >= 3
+                    && raw.bytes().all(|b| b.is_ascii_lowercase())
+                    && seg.surface == raw
+                    && (seg.candidates.is_some() || promoted.as_deref() == Some(raw.as_str()))
+                {
+                    if promoted.as_deref() == Some(raw.as_str()) {
+                        matched_promoted = true;
+                    }
+                    self.observe_auto_english(sess, &raw, true);
+                }
+            }
+            offset += seg_len;
+        }
+        if let Some(promoted) = promoted
+            && !matched_promoted
+        {
+            self.observe_auto_english(sess, &promoted, false);
+        }
+    }
+
     /// 変換を経て確定した文節を observer（学習など）へ通知する
     fn notify_commit(&self, sess: &mut Session, committed: &[Segment]) {
         // secure input 中の確定語は、直前の語としても学習としても残さない
@@ -3906,6 +4141,7 @@ impl Engine {
         let Some(observer) = self.observer.clone() else {
             return;
         };
+        let auto_mode = self.converting_auto_english(sess);
         let Session {
             state,
             id,
@@ -3933,7 +4169,7 @@ impl Engine {
         );
         if observer.on_forget(&ctx, &reading, &surface) {
             conv.segments[f].candidates = None;
-            self.ensure_candidates(left_context, raw_map, conv, f);
+            self.ensure_candidates(left_context, raw_map, conv, f, auto_mode);
         }
     }
 
@@ -4061,7 +4297,31 @@ impl Engine {
         RawMap { reading, groups }
     }
 
+    /// 段階 3 入力中プレビューの英語表示から 1 文節のひらがな（元の読み）へ戻す
+    fn revert_composing_english_to_hiragana(&self, sess: &mut Session) {
+        sess.composer.flush_pending();
+        sess.composer.end_literal_run();
+        sess.raw_map = self.build_raw_map(&sess.composer);
+        sess.origins.clear();
+        sess.live_conversion = None;
+        sess.auto_english_promoted = None;
+        let reading = sess.composer.text();
+        if reading.is_empty() {
+            sess.composer.clear();
+            sess.state = State::Direct;
+            return;
+        }
+        sess.state = State::Converting(Conv {
+            segments: vec![Segment::plain(&reading, SegmentKind::Japanese, 0)],
+            focus: 0,
+            visible: false,
+            range_anchor: None,
+            sentence_alternatives: None,
+        });
+    }
+
     fn start_converting(&self, sess: &mut Session, how: Start) {
+        self.backend.cancel_pending();
         sess.composer.flush_pending();
         sess.composer.end_literal_run();
         let pieces = sess.composer.pieces();
@@ -4072,11 +4332,21 @@ impl Engine {
         }
         sess.raw_map = self.build_raw_map(&sess.composer);
         sess.origins.clear();
+        sess.auto_english_promoted = None;
         // Space 変換は常に新しく変換する（古いライブ変換結果を持ち越さない。G-44）
         sess.live_conversion = None;
         if how == Start::Convert
             && let Some(conv) = self.start_converting_english(sess, false)
         {
+            if conv.segments.len() == 1
+                && sess
+                    .raw_map
+                    .raw_for(0, &conv.segments[0].reading)
+                    .as_deref()
+                    == Some(conv.segments[0].surface.as_str())
+            {
+                sess.auto_english_promoted = Some(conv.segments[0].surface.clone());
+            }
             sess.state = State::Converting(conv);
             return;
         }
@@ -4107,15 +4377,50 @@ impl Engine {
             && pieces[0].kind == PieceKind::Japanese
             && let Some(conv) = self.start_converting_sentence_n_best(sess, &pieces[0].text)
         {
-            // メガ文節も他の文節と同じく非同期のLLM完了差し替えの対象にする（G-32 系の統合）。
-            // 予算超過で最初は辞書寄りの表示になっていても、遅延結果が届き次第 replace_origins
-            // で差し替えられる
-            sess.origins.push(Origin {
-                start: 0,
-                count: conv.segments.len(),
-                reading: pieces[0].text.clone(),
-                left: tail_chars(&sess.left_context, LEFT_CONTEXT_CHARS),
-            });
+            if sess.raw_map.raw_for(0, &pieces[0].text).as_deref()
+                == Some(conv.segments[0].surface.as_str())
+            {
+                sess.auto_english_promoted = Some(conv.segments[0].surface.clone());
+            } else {
+                // メガ文節も他の文節と同じく非同期のLLM完了差し替えの対象にする（G-32 系の統合）。
+                // 予算超過で最初は辞書寄りの表示になっていても、遅延結果が届き次第 replace_origins
+                // で差し替えられる（英語が先頭に昇格済みの場合は上書きしない）
+                sess.origins.push(Origin {
+                    start: 0,
+                    count: conv.segments.len(),
+                    reading: pieces[0].text.clone(),
+                    left: tail_chars(&sess.left_context, LEFT_CONTEXT_CHARS),
+                });
+            }
+            sess.state = State::Converting(conv);
+            return;
+        }
+        // 段階 2 以上: ローマ字として読める単一の英単語も、確信度が High なら 1 回目の Space で
+        // 先頭（index 0）を ASCII にする（そのまま Enter で確定できる）
+        let eff_mode = self.converting_auto_english(sess);
+        if how == Start::Convert
+            && eff_mode >= AutoEnglishMode::Standard
+            && pieces.len() == 1
+            && pieces[0].kind == PieceKind::Japanese
+            && let Some(raw) = sess.raw_map.raw_for(0, &pieces[0].text)
+            && self.backend.english_level(&raw, &pieces[0].text) == nagi_english::Level::High
+        {
+            let mut conv = Conv {
+                segments: vec![Segment {
+                    reading: pieces[0].text.clone(),
+                    surface: raw.clone(),
+                    kind: SegmentKind::Japanese,
+                    candidates: None,
+                    chunk_id: 0,
+                    original: None,
+                }],
+                focus: 0,
+                visible: false,
+                range_anchor: None,
+                sentence_alternatives: None,
+            };
+            self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0, eff_mode);
+            sess.auto_english_promoted = Some(raw);
             sess.state = State::Converting(conv);
             return;
         }
@@ -4218,7 +4523,8 @@ impl Engine {
             && conv.segments.len() == 1
             && conv.segments[0].kind == SegmentKind::Literal
         {
-            self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0);
+            let mode = self.converting_auto_english(sess);
+            self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0, mode);
             if conv.segments[0]
                 .candidates
                 .as_ref()
@@ -4232,14 +4538,14 @@ impl Engine {
         sess.state = State::Converting(conv);
     }
 
-    /// 英語の自動判定（段階 1）: ローマ字にならなかった英字が混ざる入力（`typescript` → `tyぺscりpt`
+    /// 英語の自動判定: ローマ字にならなかった英字が混ざる入力（`typescript` → `tyぺscりpt`
     /// のように、日本語の文字と素通しの英字が交互に並ぶ）の全体が英語らしい（中程度以上）ときだけ、
-    /// 入力全体を 1 つの文節（表記は打った通りの読み）にして候補ウィンドウを開く。文節に割れると
-    /// 全体の ASCII を候補にできないため。ASCII の候補は上位（自信が高いとき）か主要な候補の後ろに
-    /// 置く。先頭は打った通りのままで、自動では置き換えない。判定が弱ければ `None`（通常の変換）。
-    /// `spelling_only` なら逆に、判定が弱く綴りの「もしかして」があるときだけ開く
+    /// 入力全体を 1 つの文節にして候補ウィンドウを開く。段階 2 以上かつ High なら ASCII を先頭に置く。
+    /// 判定が弱ければ `None`（通常の変換）。`spelling_only` なら逆に、判定が弱く綴りの「もしかして」が
+    /// あるときだけ開く
     fn start_converting_english(&self, sess: &Session, spelling_only: bool) -> Option<Conv> {
-        if self.config.auto_english == AutoEnglishMode::Off {
+        let mode = self.converting_auto_english(sess);
+        if mode == AutoEnglishMode::Off {
             return None;
         }
         let reading = sess.composer.leftover_reading()?;
@@ -4247,7 +4553,7 @@ impl Engine {
         let level = self.backend.english_level(&raw, &reading);
         let strong = level >= nagi_english::Level::Mid;
         if strong == spelling_only
-            || (spelling_only && self.english_spellings(&raw, &reading).is_empty())
+            || (spelling_only && self.english_spellings_for(sess, &raw, &reading).is_empty())
         {
             return None;
         }
@@ -4265,14 +4571,18 @@ impl Engine {
             range_anchor: None,
             sentence_alternatives: None,
         };
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0);
+        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0, mode);
         Some(conv)
     }
 
     /// 英語の綴りの「もしかして」（`typscript` → `typescript`）: 入力全体が 1 文節のときだけ出す（文節に
     /// 割れた一部の打鍵列では意味が無い）。自動判定が切られていれば出さない
-    fn english_spellings(&self, raw: &str, reading: &str) -> Vec<String> {
-        if self.config.auto_english == AutoEnglishMode::Off {
+    fn english_spellings_for(&self, sess: &Session, raw: &str, reading: &str) -> Vec<String> {
+        self.english_spellings(self.effective_auto_english(sess), raw, reading)
+    }
+
+    fn english_spellings(&self, mode: AutoEnglishMode, raw: &str, reading: &str) -> Vec<String> {
+        if mode == AutoEnglishMode::Off {
             return Vec::new();
         }
         self.backend
@@ -4322,7 +4632,8 @@ impl Engine {
             range_anchor: None,
             sentence_alternatives: None,
         };
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0);
+        let auto_mode = self.converting_auto_english(sess);
+        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0, auto_mode);
         // 文節の候補（打鍵列なしの推定）の補正候補を、実際の打鍵列・座標で求めたものに差し替える
         if let Some(set) = conv.segments[0].candidates.as_mut() {
             let fuzzy_only = |c: &Candidate| c.sources == [CandidateSource::Fuzzy];
@@ -4375,7 +4686,8 @@ impl Engine {
             range_anchor: None,
             sentence_alternatives: None,
         };
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0);
+        let auto_mode = self.converting_auto_english(sess);
+        self.ensure_candidates(&sess.left_context, &sess.raw_map, &mut conv, 0, auto_mode);
         let set = conv.segments[0].candidates.as_mut()?;
         // 補正を先頭に置く。同じ表記が通常の候補にあれば（出所は補正で上書きされる）統合する
         set.items.retain(|c| c.surface != auto.surface);
@@ -4524,7 +4836,15 @@ impl Engine {
             }
         }
         if let Some(raw) = raw.as_deref() {
-            self.promote_english(&mut items, Some(&mut alternatives), raw, reading, main_len);
+            let mode = self.converting_auto_english(sess);
+            self.promote_english(
+                &mut items,
+                Some(&mut alternatives),
+                raw,
+                reading,
+                main_len,
+                mode,
+            );
         }
         let mega = Segment {
             reading: reading.to_string(),
@@ -4563,6 +4883,7 @@ impl Engine {
         // 必ずひらがな表示にする（G-44）
         sess.live_conversion = None;
         sess.live_suppressed = true;
+        sess.auto_english_promoted = None;
         sess.state = State::Composing;
     }
 
@@ -4577,10 +4898,11 @@ impl Engine {
         tail_chars(&s, LEFT_CONTEXT_CHARS)
     }
 
-    /// 英語の自動判定（段階 1）: 打鍵列 `raw` が英語らしいとき、その ASCII の候補を上位へ動かす。
-    /// 自動では変えない（先頭の候補は動かさない）。日本語として引ける読みは、バックエンドが
-    /// `english_level` の中で日本語を優先する。`alternatives` は `items` と添字が対応する並び
-    /// （文全体 N-best の文節列）で、同じように動かす
+    /// 英語の自動判定: 打鍵列 `raw` が英語らしいとき、その ASCII の候補を上位へ動かす。
+    /// 段階 1 は先頭の次（2 番目）、段階 2 以上かつ High なら先頭（index 0）に置く。
+    /// 日本語として引ける読みは、バックエンドが `english_level` の中で日本語を優先する。
+    /// `alternatives` は `items` と添字が対応する並び（文全体 N-best の文節列）で、同じように動かす。
+    /// 先頭（index 0）へ動かしたとき `true`
     fn promote_english(
         &self,
         items: &mut [Candidate],
@@ -4588,13 +4910,14 @@ impl Engine {
         raw: &str,
         reading: &str,
         main_len: usize,
-    ) {
-        if self.config.auto_english == AutoEnglishMode::Off {
-            return;
+        mode: AutoEnglishMode,
+    ) -> bool {
+        if mode == AutoEnglishMode::Off {
+            return false;
         }
         let level = self.backend.english_level(raw, reading);
-        let Some(slot) = english_slot(level, main_len) else {
-            return;
+        let Some(slot) = english_slot(level, main_len, mode) else {
+            return false;
         };
         if let Some(pos) = move_candidate_forward(items, raw, slot)
             && let Some(alternatives) = alternatives
@@ -4602,6 +4925,7 @@ impl Engine {
         {
             alternatives[slot..=pos].rotate_right(1);
         }
+        slot == 0
     }
 
     /// 文節の候補一覧を（未生成なら）作る。先頭は現在の表記。
@@ -4612,7 +4936,14 @@ impl Engine {
     /// - Literal: Rewriter だけの候補（電卓・記号の装飾・日付など、全角/半角は末尾）
     ///
     /// 件数は `CANDIDATE_LIMIT` までで、末尾の「形式の変換」の枠は上限に達しても残す
-    fn ensure_candidates(&self, surrounding: &str, raws: &RawMap, conv: &mut Conv, idx: usize) {
+    fn ensure_candidates(
+        &self,
+        surrounding: &str,
+        raws: &RawMap,
+        conv: &mut Conv,
+        idx: usize,
+        auto_english: AutoEnglishMode,
+    ) {
         if conv.segments[idx].candidates.is_some() {
             return;
         }
@@ -4620,6 +4951,14 @@ impl Engine {
         let seg = &conv.segments[idx];
         let mut items: Vec<Candidate> = Vec::new();
         if seg.kind == SegmentKind::Japanese {
+            let offset: usize = conv.segments[..idx]
+                .iter()
+                .map(|s| s.reading.chars().count())
+                .sum();
+            let whole: String = conv.segments.iter().map(|s| s.reading.as_str()).collect();
+            let raw = (whole == raws.reading)
+                .then(|| raws.raw_for(offset, &seg.reading))
+                .flatten();
             let from_backend =
                 self.backend
                     .segment_candidates(&seg.reading, &left, CANDIDATE_LIMIT);
@@ -4631,6 +4970,8 @@ impl Engine {
                 .unwrap_or_else(|| {
                     if seg.surface == seg.reading || seg.surface == katakana {
                         vec![CandidateSource::Kana]
+                    } else if raw.as_deref() == Some(seg.surface.as_str()) {
+                        vec![CandidateSource::Rewriter]
                     } else {
                         vec![CandidateSource::SystemDict]
                     }
@@ -4639,16 +4980,10 @@ impl Engine {
             for c in &from_backend {
                 push_candidate_with(&mut items, &c.surface, &c.sources, c.reading.as_deref());
             }
-            let offset: usize = conv.segments[..idx]
-                .iter()
-                .map(|s| s.reading.chars().count())
-                .sum();
-            let whole: String = conv.segments.iter().map(|s| s.reading.as_str()).collect();
-            let raw = (whole == raws.reading)
-                .then(|| raws.raw_for(offset, &seg.reading))
-                .flatten();
             let spellings = match raw.as_deref() {
-                Some(raw) if conv.segments.len() == 1 => self.english_spellings(raw, &seg.reading),
+                Some(raw) if conv.segments.len() == 1 => {
+                    self.english_spellings(auto_english, raw, &seg.reading)
+                }
                 _ => Vec::new(),
             };
             items.truncate(CANDIDATE_LIMIT - FORM_CANDIDATES_MAX - spellings.len());
@@ -4659,8 +4994,10 @@ impl Engine {
             for (surface, source) in form_candidates(&seg.reading, raw.as_deref()) {
                 push_candidate(&mut items, &surface, &[source]);
             }
-            if let Some(raw) = raw.as_deref() {
-                self.promote_english(&mut items, None, raw, &seg.reading, main_len);
+            if let Some(raw) = raw.as_deref()
+                && self.promote_english(&mut items, None, raw, &seg.reading, main_len, auto_english)
+            {
+                conv.segments[idx].surface = items[0].surface.clone();
             }
         } else if seg.kind == SegmentKind::Literal {
             push_candidate(&mut items, &seg.surface, &[]);
@@ -4678,11 +5015,12 @@ impl Engine {
     }
 
     fn step_candidate(&self, sess: &mut Session, delta: isize) {
+        let mode = self.converting_auto_english(sess);
         let State::Converting(conv) = &mut sess.state else {
             return;
         };
         let f = conv.focus;
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f);
+        self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f, mode);
         conv.visible = true;
         if let Some(set) = conv.segments[f].candidates.as_mut() {
             let n = set.items.len() as isize;
@@ -4761,11 +5099,12 @@ impl Engine {
     /// 候補ウィンドウをページ単位で動かす（`NextPage` / `PrevPage`）。選ぶのはページの先頭。
     /// 最後のページの次は最初のページへ、最初のページの前は最後のページへ戻る。ウィンドウが出ていなければ開く
     fn page_candidates(&self, sess: &mut Session, delta: isize) {
+        let mode = self.converting_auto_english(sess);
         let State::Converting(conv) = &mut sess.state else {
             return;
         };
         let f = conv.focus;
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f);
+        self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f, mode);
         conv.visible = true;
         let page = self.config.page_size.max(1);
         if let Some(set) = conv.segments[f].candidates.as_mut() {
@@ -4785,63 +5124,88 @@ impl Engine {
     /// 注目文節（複数文節の選択中はその範囲）の表記を `key` の形にする。かな系（半角カナ）は日本語の文節だけ、
     /// 英数系は打ったローマ字が分かるときだけ（Literal はその文字そのもの）。できなければ何もしない
     fn set_focus_form(&self, sess: &mut Session, key: FormKey) {
-        let State::Converting(conv) = &mut sess.state else {
-            return;
-        };
-        let range = Self::selection_range(conv).unwrap_or(conv.focus..conv.focus + 1);
-        let Some(info) = form_range_info(conv, &sess.raw_map, &range) else {
-            return;
-        };
-        let surface = match key {
-            FormKey::HankakuKana => {
-                if !info.all_japanese {
-                    return;
+        let mut reverted_raw: Option<String> = None;
+        if let State::Converting(conv) = &mut sess.state {
+            let range = Self::selection_range(conv).unwrap_or(conv.focus..conv.focus + 1);
+            let Some(info) = form_range_info(conv, &sess.raw_map, &range) else {
+                return;
+            };
+            let surface = match key {
+                FormKey::HankakuKana => {
+                    if !info.all_japanese {
+                        return;
+                    }
+                    to_halfwidth_katakana(&to_katakana(&info.reading))
                 }
-                to_halfwidth_katakana(&to_katakana(&info.reading))
+                FormKey::ZenkakuAlnum | FormKey::HankakuAlnum => {
+                    let Some(raw) = &info.raw else {
+                        return;
+                    };
+                    alnum_cycle(raw, key == FormKey::ZenkakuAlnum, Some(&info.surface))
+                }
+            };
+            if key == FormKey::HankakuKana
+                && range.len() == 1
+                && info.raw.as_deref() == Some(info.surface.as_str())
+                && sess.auto_english_promoted.as_deref() == Some(info.surface.as_str())
+            {
+                reverted_raw = Some(info.surface.clone());
             }
-            FormKey::ZenkakuAlnum | FormKey::HankakuAlnum => {
-                let Some(raw) = &info.raw else {
-                    return;
-                };
-                alnum_cycle(raw, key == FormKey::ZenkakuAlnum, Some(&info.surface))
-            }
-        };
-        Self::apply_form_surface(conv, range, info, surface);
+            Self::apply_form_surface(conv, range, info, surface);
+        }
+        if let Some(raw) = reverted_raw {
+            sess.auto_english_promoted = None;
+            sess.english_suppressed = true;
+            self.observe_auto_english(sess, &raw, false);
+        }
     }
 
     /// `CycleForm`: ひらがな → 全角カタカナ → 半角カナ → 全角英数 → 半角英数 → ひらがな と進める
     /// （使えない形は飛ばす）。いまの表記がどの形でもなければ、ひらがなにする
     fn cycle_focus_form(&self, sess: &mut Session) {
-        let State::Converting(conv) = &mut sess.state else {
-            return;
-        };
-        let range = Self::selection_range(conv).unwrap_or(conv.focus..conv.focus + 1);
-        let Some(info) = form_range_info(conv, &sess.raw_map, &range) else {
-            return;
-        };
-        let mut forms: Vec<(Vec<String>, String)> = Vec::new();
-        if info.all_japanese {
-            let kata = to_katakana(&info.reading);
-            forms.push((vec![info.reading.clone()], info.reading.clone()));
-            forms.push((vec![kata.clone()], kata.clone()));
-            let half = to_halfwidth_katakana(&kata);
-            forms.push((vec![half.clone()], half));
+        let mut reverted_raw: Option<String> = None;
+        if let State::Converting(conv) = &mut sess.state {
+            let range = Self::selection_range(conv).unwrap_or(conv.focus..conv.focus + 1);
+            let Some(info) = form_range_info(conv, &sess.raw_map, &range) else {
+                return;
+            };
+            let mut forms: Vec<(Vec<String>, String)> = Vec::new();
+            if info.all_japanese {
+                let kata = to_katakana(&info.reading);
+                forms.push((vec![info.reading.clone()], info.reading.clone()));
+                forms.push((vec![kata.clone()], kata.clone()));
+                let half = to_halfwidth_katakana(&kata);
+                forms.push((vec![half.clone()], half));
+            }
+            if let Some(raw) = &info.raw {
+                forms.push((alnum_variants(raw, true), to_fullwidth_alnum(raw)));
+                forms.push((alnum_variants(raw, false), raw.clone()));
+            }
+            let current = forms
+                .iter()
+                .position(|(variants, _)| variants.contains(&info.surface));
+            let next = match current {
+                Some(i) => (i + 1) % forms.len(),
+                None => 0,
+            };
+            let Some((_, surface)) = forms.get(next).cloned() else {
+                return;
+            };
+            if range.len() == 1
+                && info.raw.as_deref() == Some(info.surface.as_str())
+                && surface != info.surface
+                && (sess.auto_english_promoted.as_deref() == Some(info.surface.as_str())
+                    || surface == info.reading)
+            {
+                reverted_raw = Some(info.surface.clone());
+            }
+            Self::apply_form_surface(conv, range, info, surface);
         }
-        if let Some(raw) = &info.raw {
-            forms.push((alnum_variants(raw, true), to_fullwidth_alnum(raw)));
-            forms.push((alnum_variants(raw, false), raw.clone()));
+        if let Some(raw) = reverted_raw {
+            sess.auto_english_promoted = None;
+            sess.english_suppressed = true;
+            self.observe_auto_english(sess, &raw, false);
         }
-        let current = forms
-            .iter()
-            .position(|(variants, _)| variants.contains(&info.surface));
-        let next = match current {
-            Some(i) => (i + 1) % forms.len(),
-            None => 0,
-        };
-        let Some((_, surface)) = forms.get(next).cloned() else {
-            return;
-        };
-        Self::apply_form_surface(conv, range, info, surface);
     }
 
     /// `range` の表記を `surface` にする。1 文節ならその場で（候補が計算済みなら選択を合わせる）、
@@ -4892,31 +5256,53 @@ impl Engine {
     }
 
     fn set_focus_kana(&self, sess: &mut Session, katakana: bool) {
-        let State::Converting(conv) = &mut sess.state else {
-            return;
-        };
-        if let Some(range) = Self::selection_range(conv) {
-            self.set_range_kana(conv, range, katakana);
-            return;
+        let auto_mode = self.converting_auto_english(sess);
+        let mut reverted_raw: Option<String> = None;
+        if let State::Converting(conv) = &mut sess.state {
+            if let Some(range) = Self::selection_range(conv) {
+                self.set_range_kana(conv, range, katakana);
+                return;
+            }
+            let f = conv.focus;
+            if conv.segments[f].kind != SegmentKind::Japanese {
+                return;
+            }
+            self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f, auto_mode);
+            let reading = conv.segments[f].reading.clone();
+            let target = if katakana {
+                to_katakana(&reading)
+            } else {
+                reading.clone()
+            };
+            let old_surface = conv.segments[f].surface.clone();
+            let offset: usize = conv.segments[..f]
+                .iter()
+                .map(|s| s.reading.chars().count())
+                .sum();
+            let whole: String = conv.segments.iter().map(|s| s.reading.as_str()).collect();
+            let raw = (whole == sess.raw_map.reading)
+                .then(|| sess.raw_map.raw_for(offset, &reading))
+                .flatten();
+            if raw.as_deref() == Some(old_surface.as_str())
+                && target != old_surface
+                && (sess.auto_english_promoted.as_deref() == Some(old_surface.as_str())
+                    || !katakana)
+            {
+                reverted_raw = Some(old_surface);
+            }
+            if let Some(set) = conv.segments[f].candidates.as_mut()
+                && let Some(pos) = set.items.iter().position(|c| c.surface == target)
+            {
+                set.selected = pos;
+            }
+            conv.segments[f].surface = target;
+            conv.visible = false;
         }
-        let f = conv.focus;
-        if conv.segments[f].kind != SegmentKind::Japanese {
-            return;
+        if let Some(raw) = reverted_raw {
+            sess.auto_english_promoted = None;
+            sess.english_suppressed = true;
+            self.observe_auto_english(sess, &raw, false);
         }
-        self.ensure_candidates(&sess.left_context, &sess.raw_map, conv, f);
-        let reading = conv.segments[f].reading.clone();
-        let target = if katakana {
-            to_katakana(&reading)
-        } else {
-            reading
-        };
-        if let Some(set) = conv.segments[f].candidates.as_mut()
-            && let Some(pos) = set.items.iter().position(|c| c.surface == target)
-        {
-            set.selected = pos;
-        }
-        conv.segments[f].surface = target;
-        conv.visible = false;
     }
 
     /// 複数文節選択中の `ToKatakana`/`ToHiragana`: 選択範囲全体の reading をまとめてかな化し、
@@ -5094,6 +5480,18 @@ impl Engine {
         match &sess.state {
             State::Direct => Preedit::default(),
             State::Composing => {
+                if let Some((raw, japanese)) = self.composing_auto_english(sess) {
+                    let offset = japanese.chars().count();
+                    let mut seg = Segment::plain(&japanese, SegmentKind::Japanese, 0);
+                    seg.surface = raw;
+                    return Preedit {
+                        segments: vec![seg],
+                        cursor: CursorPos { segment: 0, offset },
+                        pending: String::new(),
+                        revision: sess.revision,
+                        ..Default::default()
+                    };
+                }
                 let pieces = sess.composer.pieces();
                 let live = Self::live_view(sess, &pieces);
                 let segments: Vec<Segment> = match live {

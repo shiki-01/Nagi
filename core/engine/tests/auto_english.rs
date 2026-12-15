@@ -1,11 +1,14 @@
-//! 英語の自動判定（段階 1）: Space の候補に、打鍵列の ASCII を足す・上位に置く
+//! 英語の自動判定（段階 1〜3・アプリ別上書き・学習通知）
 
 use nagi_engine::{
-    AutoEnglishMode, BackendCandidate, BackendSegment, ConversionBackend, Engine, EngineConfig,
-    InitialView, KanaBackend, MockBackend, parse_key,
+    AutoEnglishMode, BackendCandidate, BackendSegment, CommitContext, CommitObserver,
+    CommittedSegment, ConversionBackend, Engine, EngineConfig, InitialView, KanaBackend,
+    MockBackend, parse_key,
 };
 use nagi_protocol::ProcessKeyResult;
-use std::sync::Arc;
+use nagi_protocol::methods::{SetContextParams, TouchAction};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// `english_level` を固定できるバックエンド（残りは Mock に任せる）
 struct Fixed {
@@ -229,18 +232,273 @@ fn valid_romaji_word_is_promoted_in_both_views() {
 }
 
 #[test]
-fn reserved_modes_behave_like_conservative() {
-    let reading = reading_of("typescript");
-    for mode in [AutoEnglishMode::Standard, AutoEnglishMode::Aggressive] {
-        let mut e = engine(
-            Some(nagi_english::Level::High),
-            mode,
-            InitialView::Segment,
-            &reading,
-        );
-        let items = candidates_after_space(&mut e, "typescript");
-        assert_eq!(position(&items, "typescript"), 1, "{mode:?}");
+fn stage2_standard_promotes_high_confidence_to_top_and_commits_directly() {
+    for word in ["typescript", "house"] {
+        let reading = reading_of(word);
+        for view in [InitialView::Segment, InitialView::Sentence] {
+            // 1. 1 回目の Space で先頭が ASCII になり、そのまま Enter で確定できる
+            let mut e = engine(
+                Some(nagi_english::Level::High),
+                AutoEnglishMode::Standard,
+                view,
+                &reading,
+            );
+            type_keys(&mut e, word);
+            let r = e.process_key("s", &parse_key("Space").unwrap());
+            assert_eq!(
+                r.preedit.as_ref().unwrap().text,
+                word,
+                "{word} {view:?}: 先頭候補が ASCII"
+            );
+            let committed = e.process_key("s", &parse_key("Enter").unwrap());
+            assert_eq!(committed.commit.as_deref(), Some(word));
+
+            // 2. 候補一覧の先頭（index 0）に ASCII が並んでいる
+            let mut e = engine(
+                Some(nagi_english::Level::High),
+                AutoEnglishMode::Standard,
+                view,
+                &reading,
+            );
+            let items = candidates_after_space(&mut e, word);
+            assert_eq!(items.first().map(String::as_str), Some(word), "{items:?}");
+        }
     }
+
+    // 段階 2 でも Mid 止まりは先頭を奪わない（従来どおり後ろに置く）
+    let reading = reading_of("typescript");
+    let mut e = engine(
+        Some(nagi_english::Level::Mid),
+        AutoEnglishMode::Standard,
+        InitialView::Segment,
+        &reading,
+    );
+    let items = candidates_after_space(&mut e, "typescript");
+    assert_eq!(position(&items, "typescript"), 3, "{items:?}");
+    assert_ne!(items[0], "typescript");
+}
+
+fn candidates_after_space_only(e: &mut Engine) -> Vec<String> {
+    let r = e.process_key("s", &parse_key("Space").unwrap());
+    r.candidates
+        .filter(|c| c.visible)
+        .map(|c| c.items.into_iter().map(|i| i.surface).collect())
+        .expect("候補ウィンドウ")
+}
+
+#[derive(Default)]
+struct AutoEnglishRecorder(Mutex<Vec<(String, bool, bool)>>);
+
+impl CommitObserver for AutoEnglishRecorder {
+    fn on_commit(&self, _ctx: &CommitContext<'_>, _segments: &[CommittedSegment]) {}
+
+    fn on_forget(&self, _ctx: &CommitContext<'_>, _reading: &str, _surface: &str) -> bool {
+        false
+    }
+
+    fn on_auto_english(&self, ctx: &CommitContext<'_>, raw: &str, english: bool) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((raw.to_string(), english, ctx.secure_input));
+    }
+}
+
+#[test]
+fn stage2_and_stage3_notify_commit_and_revert_to_observer() {
+    let reading = reading_of("house");
+    let rec = Arc::new(AutoEnglishRecorder::default());
+    let mut e = engine(
+        Some(nagi_english::Level::High),
+        AutoEnglishMode::Standard,
+        InitialView::Segment,
+        &reading,
+    );
+    e.set_commit_observer(rec.clone());
+
+    // 1. そのまま確定 → english = true
+    type_keys(&mut e, "house");
+    e.process_key("s", &parse_key("Space").unwrap());
+    let r = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(r.commit.as_deref(), Some("house"));
+
+    // 2. F6（ひらがなへ戻す）→ かなに戻り english = false
+    type_keys(&mut e, "house");
+    e.process_key("s", &parse_key("Space").unwrap());
+    let r = e.perform_action("s", &TouchAction::ToHiragana);
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    let committed = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(committed.commit.as_deref(), Some(reading.as_str()));
+
+    // 3. CycleForm（Muhenkan）でかなへ戻す → english = false
+    type_keys(&mut e, "house");
+    e.process_key("s", &parse_key("Space").unwrap());
+    let r = e.process_key("s", &parse_key("Muhenkan").unwrap());
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    e.process_key("s", &parse_key("Enter").unwrap());
+
+    assert_eq!(
+        *rec.0.lock().unwrap(),
+        vec![
+            ("house".to_string(), true, false),
+            ("house".to_string(), false, false),
+            ("house".to_string(), false, false),
+        ]
+    );
+}
+
+#[test]
+fn stage3_aggressive_switches_composing_preedit_and_reverts_on_f6_or_esc() {
+    let reading = reading_of("typescript");
+    let rec = Arc::new(AutoEnglishRecorder::default());
+    let mut e = engine(
+        Some(nagi_english::Level::High),
+        AutoEnglishMode::Aggressive,
+        InitialView::Segment,
+        &reading,
+    );
+    e.set_commit_observer(rec.clone());
+
+    // 入力中にローマ字にならない ASCII が残る確実な英語語は即座に ASCII 表示になり、そのまま確定できる
+    let r = type_keys(&mut e, "typescript");
+    assert_eq!(r.preedit.as_ref().unwrap().text, "typescript");
+    // 入力中サジェストでも先頭が ASCII になる
+    let suggest_r = e.composing_candidate_reading("s").unwrap();
+    let upd = e.refresh_composing_candidates("s", &suggest_r).unwrap();
+    let suggest_items: Vec<String> = upd
+        .candidates
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.surface)
+        .collect();
+    assert_eq!(
+        suggest_items.first().map(String::as_str),
+        Some("typescript"),
+        "{suggest_items:?}"
+    );
+    let c = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(c.commit.as_deref(), Some("typescript"));
+
+    // 有効なローマ字（house → ほうせ）は入力中に不用意に切り替えない（Space で昇格）
+    let mut r = None;
+    for ch in "house".chars() {
+        r = Some(e.process_key("s", &parse_key(&ch.to_string()).unwrap()));
+    }
+    assert_eq!(r.unwrap().preedit.as_ref().unwrap().text, "ほうせ");
+    e.perform_action("s", &TouchAction::Cancel);
+
+    // 入力中プレビュー中に F6 でひらがなへ戻すとそのままかなで確定でき、Space を押しても先頭を英語に奪わない
+    let r = type_keys(&mut e, "typescript");
+    assert_eq!(r.preedit.as_ref().unwrap().text, "typescript");
+    let r = e.perform_action("s", &TouchAction::ToHiragana);
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    let r = e.process_key("s", &parse_key("Space").unwrap());
+    let items: Vec<String> = r
+        .candidates
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.surface)
+        .collect();
+    assert_ne!(
+        items[0], "typescript",
+        "戻した直後は先頭を英語にしない: {items:?}"
+    );
+    assert_eq!(items[1], "typescript");
+    // 戻したかなを選んで確定（先頭に戻る = PrevCand → Enter）
+    e.process_key("s", &parse_key("Up").unwrap());
+    let c = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(c.commit.as_deref(), Some(reading.as_str()));
+
+    // Esc でも入力中プレビューをかな表示へ戻し、入力中を維持する
+    type_keys(&mut e, "typescript");
+    let r = e.perform_action("s", &TouchAction::Cancel);
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    let c = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(c.commit.as_deref(), Some(reading.as_str()));
+
+    assert_eq!(
+        *rec.0.lock().unwrap(),
+        vec![
+            ("typescript".to_string(), true, false),
+            ("typescript".to_string(), false, false),
+            ("typescript".to_string(), false, false),
+        ]
+    );
+}
+
+#[test]
+fn app_overrides_switch_effective_mode_per_app_id() {
+    let reading = reading_of("typescript");
+    let inner = MockBackend::new().with_segments(&reading, vec!["漢字甲", "漢字乙"]);
+    let mut overrides = HashMap::new();
+    overrides.insert("com.apple.terminal".to_string(), AutoEnglishMode::Standard);
+    overrides.insert(
+        "com.microsoft.vscode".to_string(),
+        AutoEnglishMode::Aggressive,
+    );
+    let mut e = Engine::new(
+        Arc::new(Fixed {
+            inner,
+            level: Some(nagi_english::Level::High),
+            spellings: Vec::new(),
+        }),
+        EngineConfig {
+            auto_english: AutoEnglishMode::Conservative,
+            auto_english_apps: overrides,
+            ..EngineConfig::default()
+        },
+    );
+
+    // 規定アプリ: Conservative（入力中はかな、Space の 2 番目に ASCII）
+    e.set_context(
+        "s",
+        &SetContextParams {
+            session_id: "s".into(),
+            app_id: Some("com.apple.Notes".into()),
+            surrounding_text: None,
+            secure_input: None,
+        },
+    );
+    let r = type_keys(&mut e, "typescript");
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    let items = candidates_after_space_only(&mut e);
+    assert_eq!(position(&items, "typescript"), 1, "{items:?}");
+    e.perform_action("s", &TouchAction::Cancel);
+    e.perform_action("s", &TouchAction::Cancel);
+
+    // ターミナル: Standard（入力中はかな、Space で先頭に昇格）
+    e.set_context(
+        "s",
+        &SetContextParams {
+            session_id: "s".into(),
+            app_id: Some("com.apple.Terminal".into()),
+            surrounding_text: None,
+            secure_input: None,
+        },
+    );
+    let r = type_keys(&mut e, "typescript");
+    assert_eq!(r.preedit.as_ref().unwrap().text, reading);
+    let items = candidates_after_space_only(&mut e);
+    assert_eq!(position(&items, "typescript"), 0, "{items:?}");
+    e.perform_action("s", &TouchAction::Cancel);
+    e.perform_action("s", &TouchAction::Cancel);
+
+    // エディタへ入力中に切り替え: Aggressive が即時反映されて入力中プレビューが ASCII になる
+    type_keys(&mut e, "typescript");
+    let ctx_res = e
+        .set_context(
+            "s",
+            &SetContextParams {
+                session_id: "s".into(),
+                app_id: Some("com.microsoft.VSCode".into()),
+                surrounding_text: None,
+                secure_input: None,
+            },
+        )
+        .expect("モード変化で preedit 差分が返る");
+    assert_eq!(ctx_res.preedit.unwrap().text, "typescript");
 }
 
 #[test]

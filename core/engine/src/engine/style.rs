@@ -14,11 +14,11 @@
 //!   置き換えて `Converting` にする。`Styled` に注目して Backspace / Esc で `original` へ戻せる（Undo）。
 
 use super::*;
-use crate::style::{StyleApplyOutcome, StyleRequest};
+use crate::style::{CancelToken, StyleApplyOutcome, StyleRequest};
 use std::ops::Range;
 
 /// 実行中のスタイル変換
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct StyleRun {
     /// 結果の照合用（セッションごとに増える）
     revision: u64,
@@ -28,6 +28,14 @@ pub(super) struct StyleRun {
     range: Range<usize>,
     /// Composing から始めたか
     from_composing: bool,
+    /// 取り消し信号。実行が捨てられる（Esc・リセット・フォーカス喪失・完了）と立つ
+    cancel: CancelToken,
+}
+
+impl Drop for StyleRun {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 impl Engine {
@@ -81,12 +89,9 @@ impl Engine {
     }
 
     /// 対象範囲を `Styled` の 1 文節に置き換えて、その文節に注目した変換中にする
-    fn install_styled(sess: &mut Session, run: StyleRun, text: String) {
-        let StyleRun {
-            mut segments,
-            range,
-            ..
-        } = run;
+    fn install_styled(sess: &mut Session, mut run: StyleRun, text: String) {
+        let mut segments = std::mem::take(&mut run.segments);
+        let range = run.range.clone();
         let start = range.start;
         let original: Vec<Segment> = segments.drain(range).collect();
         let mut styled = Segment::plain(&text, SegmentKind::Styled, start as u32);
@@ -131,11 +136,13 @@ impl Engine {
             return true;
         }
         sess.style_seq += 1;
+        let cancel = CancelToken::default();
         sess.style_run = Some(StyleRun {
             revision: sess.style_seq,
             segments,
             range,
             from_composing,
+            cancel: cancel.clone(),
         });
         sess.style_request = Some(StyleRequest {
             session_id: sess.id.clone(),
@@ -144,6 +151,7 @@ impl Engine {
             text,
             persona: self.config.persona.clone(),
             secure_input: sess.effective_secure_input(),
+            cancel,
         });
         true
     }

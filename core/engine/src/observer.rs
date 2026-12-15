@@ -61,6 +61,13 @@ pub trait CommitObserver: Send + Sync {
     fn on_fuzzy_adopted(&self, ctx: &CommitContext<'_>, typed: &str, corrected: &str) {
         let _ = (ctx, typed, corrected);
     }
+
+    /// 英語の自動判定の学習: 打鍵列 `raw`（小文字 ASCII）について、利用者が英語候補を確定した
+    /// （`english == true`）か、日本語（かな等）へ戻した（`english == false`）ことを通知する。
+    /// 既定は何もしない
+    fn on_auto_english(&self, ctx: &CommitContext<'_>, raw: &str, english: bool) {
+        let _ = (ctx, raw, english);
+    }
 }
 
 /// アプリごとのモードの記憶の通知先（永続化など）。

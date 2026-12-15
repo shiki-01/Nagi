@@ -275,6 +275,10 @@ pub trait ConversionBackend: Send + Sync {
         let _ = ctx;
     }
 
+    /// 実行中の（まだ結果が要る見込みのない）推論を取り消す。エンジンが `Cancel`・`reset`・
+    /// `focus_out` のときに呼ぶ。既定実装は何もしない（推論を持たないバックエンド向け）
+    fn cancel_pending(&self) {}
+
     /// 溜まった完了通知を取り出す（取り出すと空になる）
     fn take_completions(&self) -> Vec<Completion> {
         Vec::new()
