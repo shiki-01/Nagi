@@ -5,6 +5,7 @@
 //! 設定の再読み込み・`set_environment`・レイテンシ計測は、すべてここを通して反映される。
 
 use crate::app_modes::AppModeStore;
+use crate::auto_english::AutoEnglishStore;
 use crate::english_words::{CommitSource, EnglishWordStore};
 use crate::fuzzy::FuzzySettings;
 use crate::fuzzy_stats::FuzzyStats;
@@ -106,6 +107,8 @@ pub struct Tunables {
     pub beam_width_override: Option<usize>,
     /// `conversion.use_llm`
     pub llm_enabled: bool,
+    /// `conversion.speculative_decoding`
+    pub speculative_decoding: bool,
     /// `conversion.use_context`
     pub use_context: bool,
     /// `profile.persona`（空なら注入しない）
@@ -192,6 +195,7 @@ impl Tunables {
             max_context_override: config.conversion.max_context_length,
             beam_width_override: config.conversion.beam_width,
             llm_enabled: config.conversion.use_llm,
+            speculative_decoding: config.conversion.speculative_decoding,
             use_context: config.conversion.use_context,
             persona: config.profile.persona.clone(),
             learning_enabled: config.learning.enabled,
@@ -243,6 +247,8 @@ pub struct Effective {
     /// 文全体の N-best（辞書のk-best・実LLMのビームサーチとも）の幅・候補数の起点。
     /// 1 なら貪欲デコードと同じ（`conversion.beam_width`。未指定ならプロファイルの既定値）
     pub beam_width: usize,
+    /// 投機的デコーディング（`conversion.speculative_decoding`）
+    pub speculative: bool,
     /// 読みからの絵文字候補（`rewriter.emoji`）
     pub emoji: bool,
     /// 読みからの顔文字候補（`rewriter.kaomoji`）
@@ -321,6 +327,12 @@ pub struct Runtime {
     english_words_flushed: Mutex<Instant>,
     /// 英単語の語彙（英字入力の候補用。`<data_dir>/english/words.fst`）
     english_lexicon: RwLock<Option<Arc<nagi_english::Lexicon>>>,
+    /// 英語自動判定の学習補正（`<user-dir>/auto_english.tsv`）
+    auto_english: Arc<AutoEnglishStore>,
+    /// 英語自動判定の学習の保存先
+    auto_english_path: Mutex<Option<PathBuf>>,
+    /// 英語自動判定の学習を最後に保存した時刻
+    auto_english_flushed: Mutex<Instant>,
 }
 
 impl Runtime {
@@ -405,6 +417,9 @@ impl Runtime {
             english_words_path: Mutex::new(None),
             english_words_flushed: Mutex::new(Instant::now()),
             english_lexicon: RwLock::new(None),
+            auto_english: Arc::new(AutoEnglishStore::new()),
+            auto_english_path: Mutex::new(None),
+            auto_english_flushed: Mutex::new(Instant::now()),
         });
         if let Some(e) = next_load_error {
             runtime.push_event(Event {
@@ -989,6 +1004,7 @@ impl Runtime {
             ranking: t.ranking,
             n_threads,
             beam_width,
+            speculative: t.speculative_decoding,
             emoji: t.emoji_enabled,
             kaomoji: t.kaomoji_enabled,
             calculator: t.calculator_enabled,
@@ -1177,6 +1193,8 @@ impl Runtime {
         self.app_mode_store.clear();
         // 英字入力で学習した英単語も消す
         self.english_words.clear();
+        // 英語自動判定の学習も消す
+        self.auto_english.clear();
         self.flush_learning(true);
     }
 
@@ -1373,6 +1391,93 @@ impl Runtime {
         }
     }
 
+    // ---- 英語自動判定の学習（段階 2・3 の昇格・抑制） ----
+
+    /// 英語自動判定の学習の保存先を決め、ファイルがあれば読み込む（起動時）
+    pub fn set_auto_english_path(&self, path: Option<PathBuf>) {
+        if let Some(p) = &path {
+            self.auto_english.load(p);
+        }
+        if let Ok(mut g) = self.auto_english_path.lock() {
+            *g = path;
+        }
+    }
+
+    /// 英語自動判定での確定（`english == true`）・かな戻し（`false`）を記録する。
+    /// 学習の停止（`learning.enabled`・停止アプリ・secure input）時は記録しない
+    pub fn auto_english_record(
+        &self,
+        secure_input: bool,
+        app_id: Option<&str>,
+        raw: &str,
+        english: bool,
+    ) {
+        if !self.learning_allowed(secure_input, app_id) {
+            return;
+        }
+        self.auto_english.record(raw, english);
+    }
+
+    /// 英語自動判定の学習済み補正（学習が無効なら `None`）。
+    /// secure input・停止アプリの確認は呼び出し側（`Pipeline::learning_in_scope`）も行う
+    pub fn auto_english_preference(&self, raw: &str) -> Option<nagi_english::EnglishPreference> {
+        let enabled = self.tunables.read().is_ok_and(|t| t.learning_enabled);
+        if !enabled {
+            return None;
+        }
+        self.auto_english.get(raw)
+    }
+
+    /// 英語自動判定の学習件数（テスト・診断用）
+    pub fn auto_english_len(&self) -> usize {
+        self.auto_english.len()
+    }
+
+    /// 英語自動判定の学習を `FlushLock` で保護して書き出す。`force` でなければ 5 分間隔
+    fn flush_auto_english(&self, force: bool) {
+        let Some(path) = self.auto_english_path.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        if !self.auto_english.is_dirty() {
+            return;
+        }
+        let due = self
+            .auto_english_flushed
+            .lock()
+            .is_ok_and(|last| force || last.elapsed() >= FLUSH_INTERVAL);
+        if !due {
+            return;
+        }
+        let timeout = Some(if force {
+            FLUSH_LOCK_TIMEOUT_FORCED
+        } else {
+            FLUSH_LOCK_TIMEOUT
+        });
+        let outcome = (|| -> std::io::Result<bool> {
+            let Some(lock) =
+                nagi_learn::FlushLock::acquire(&path, timeout).map_err(std::io::Error::other)?
+            else {
+                return Ok(false);
+            };
+            self.auto_english
+                .flush_with_lock(&path, &lock)
+                .map(|()| true)
+        })();
+        match outcome {
+            Ok(true) => {
+                if let Ok(mut last) = self.auto_english_flushed.lock() {
+                    *last = Instant::now();
+                }
+            }
+            Ok(false) => {}
+            Err(e) => self.push_event(Event {
+                level: NotifyLevel::Warning,
+                code: "auto_english_flush_failed",
+                message: format!("英語自動判定の学習を保存できませんでした: {e}"),
+            }),
+        }
+    }
+
     // ---- アプリごとの入力モードの記憶 ----
 
     /// 保存先を決め、ファイルがあれば読み込む（起動時）
@@ -1471,6 +1576,7 @@ impl Runtime {
         self.flush_fuzzy_stats(force);
         self.flush_app_modes(force);
         self.flush_english_words(force);
+        self.flush_auto_english(force);
         let Some(path) = &self.learn_path else {
             return;
         };

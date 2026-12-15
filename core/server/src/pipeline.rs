@@ -61,6 +61,8 @@ struct LlmState {
     generation: AtomicU64,
     /// LLM 呼び出し要求の通し番号。要求のたびに進める（陳腐化の判定用。G-51）
     requests: AtomicU64,
+    /// 実行中（または待機中）の推論の取り消し信号。`cancel_pending` が全部に `true` を書く
+    inflight: Mutex<Vec<nagi_infer::CancelFlag>>,
 }
 
 /// 呼び出し側が待ちをやめ（`abandoned`）、かつ、より新しい要求が投入済みなら、その要求は陳腐化している。
@@ -70,6 +72,29 @@ fn is_stale_request(abandoned: bool, my_seq: u64, latest_seq: u64) -> bool {
 }
 
 impl LlmState {
+    /// 新しい推論の取り消し信号を作って記録する（終わって誰も持たなくなったものは掃除する）
+    fn register_cancel(&self) -> nagi_infer::CancelFlag {
+        let flag: nagi_infer::CancelFlag = Arc::default();
+        let mut v = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        v.retain(|f| Arc::strong_count(f) > 1);
+        v.push(flag.clone());
+        flag
+    }
+
+    /// 実行中の推論をすべて取り消す
+    fn cancel_all(&self) {
+        let mut v = self
+            .inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for f in v.drain(..) {
+            f.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// 新しい要求の番号を採る
     fn next_request(&self) -> u64 {
         self.requests.fetch_add(1, Ordering::SeqCst) + 1
@@ -575,6 +600,8 @@ impl Pipeline {
             // 文全体の N-best（候補ウィンドウの sentence モード）は次段で追加する。
             // ここではまだ既存の貪欲デコードと同じ動作にする
             beam_width: 1,
+            draft_surface: None,
+            cancel: None,
         }
     }
 
@@ -586,6 +613,7 @@ impl Pipeline {
         left: &str,
         eff: &Effective,
         outer: Option<&Completion>,
+        draft: Option<String>,
     ) -> Option<String> {
         let llm = self.llm.get()?;
         let key = (
@@ -615,7 +643,10 @@ impl Pipeline {
         let generation = state.generation();
         let my_seq = state.next_request();
         let completions = self.completions.clone();
-        let req = Self::request(reading, left, eff.persona.as_deref());
+        let mut req = Self::request(reading, left, eff.persona.as_deref());
+        req.draft_surface = draft.filter(|_| eff.speculative);
+        let cancel = state.register_cancel();
+        req.cancel = Some(cancel.clone());
         let slot_bg = slot.clone();
         let slot_stale = slot.clone();
         let key_bg = key.clone();
@@ -640,9 +671,11 @@ impl Pipeline {
                     }
                     m.set_n_threads(n_threads);
                     let started = Instant::now();
-                    let out = m.convert(&req).ok();
-                    runtime.note_latency(started.elapsed().as_secs_f64() * 1000.0);
-                    out
+                    let out = m.convert(&req);
+                    if !matches!(out, Err(nagi_infer::InferError::Cancelled)) {
+                        runtime.note_latency(started.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    out.ok()
                 });
                 let result = result
                     .and_then(|h| h.into_iter().next())
@@ -693,6 +726,10 @@ impl Pipeline {
                 if done {
                     rx.try_recv().ok().flatten()
                 } else {
+                    // 通知を伴わない要求は、結果が誰にも使われない: 推論を打ち切る
+                    if outer.is_none() {
+                        cancel.store(true, Ordering::SeqCst);
+                    }
                     None
                 }
             }
@@ -720,6 +757,8 @@ impl Pipeline {
         let abandoned_bg = abandoned.clone();
         let mut req = Self::request(reading, left, eff.persona.as_deref());
         req.beam_width = width;
+        let cancel = state.register_cancel();
+        req.cancel = Some(cancel.clone());
         let reading_owned = reading.to_string();
         let spawned = std::thread::Builder::new()
             .name("nagi-llm-beam".into())
@@ -749,6 +788,7 @@ impl Pipeline {
         }
         rx.recv_timeout(eff.sync_budget).unwrap_or_else(|_| {
             abandoned.store(true, Ordering::SeqCst);
+            cancel.store(true, Ordering::SeqCst);
             Vec::new()
         })
     }
@@ -768,7 +808,9 @@ impl Pipeline {
         let my_seq = state.next_request();
         let abandoned = Arc::new(AtomicBool::new(false));
         let abandoned_bg = abandoned.clone();
-        let req = Self::request(reading, left, eff.persona.as_deref());
+        let mut req = Self::request(reading, left, eff.persona.as_deref());
+        let cancel = state.register_cancel();
+        req.cancel = Some(cancel.clone());
         let n_threads = eff.n_threads;
         std::thread::Builder::new()
             .name("nagi-llm-score".into())
@@ -792,6 +834,7 @@ impl Pipeline {
         let scores = rx.recv_timeout(eff.sync_budget).ok().flatten();
         if scores.is_none() {
             abandoned.store(true, Ordering::SeqCst);
+            cancel.store(true, Ordering::SeqCst);
         }
         scores
     }
@@ -822,7 +865,13 @@ impl Pipeline {
         overlay: &Overlay,
         outer: Option<&Completion>,
     ) -> Vec<BackendSegment> {
-        let Some(surface) = self.llm_convert(reading, left, eff, outer) else {
+        let draft = eff.speculative.then(|| {
+            dict.convert_with(reading, Some(overlay))
+                .iter()
+                .map(|s| s.surface.as_str())
+                .collect::<String>()
+        });
+        let Some(surface) = self.llm_convert(reading, left, eff, outer, draft) else {
             return self.dict_segments(dict, reading, overlay);
         };
         match dict.align_with(reading, &surface, Some(overlay)) {
@@ -1170,7 +1219,13 @@ impl Pipeline {
                 .map(|c| c.surface)
                 .collect();
             let llm_top = if !light && eff.use_llm && reading.chars().count() <= MAX_LLM_CHARS {
-                self.llm_convert(reading, &left_llm, &eff, None)
+                let draft = eff.speculative.then(|| {
+                    dict.convert_with(reading, Some(&overlay))
+                        .iter()
+                        .map(|s| s.surface.as_str())
+                        .collect::<String>()
+                });
+                self.llm_convert(reading, &left_llm, &eff, None, draft)
             } else {
                 None
             };
@@ -1279,6 +1334,12 @@ impl Pipeline {
 }
 
 impl ConversionBackend for Pipeline {
+    fn cancel_pending(&self) {
+        if let Some(llm) = self.llm.get() {
+            llm.state.cancel_all();
+        }
+    }
+
     fn name(&self) -> &str {
         backend_name(self.dict.is_some(), self.llm.get().is_some())
     }
@@ -1411,9 +1472,16 @@ impl ConversionBackend for Pipeline {
     }
 
     fn english_level(&self, raw: &str, reading: &str) -> nagi_english::Level {
+        if !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+            return nagi_english::Level::None;
+        }
         // 辞書を引くのは、判定の対象になりうる打鍵列（小文字の英字だけ）のときだけ
-        let known = raw.bytes().all(|b| b.is_ascii_lowercase()) && self.reading_is_known(reading);
-        self.english.judge(raw, known).level
+        let known = self.reading_is_known(reading);
+        let pref = self
+            .learning_in_scope()
+            .then(|| self.runtime.auto_english_preference(raw))
+            .flatten();
+        self.english.judge_with_learning(raw, known, pref).level
     }
 
     fn english_spellings(&self, raw: &str, reading: &str, limit: usize) -> Vec<String> {

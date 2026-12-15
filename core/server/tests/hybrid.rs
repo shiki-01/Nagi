@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 mod common;
 use common::{FakeModel, dict};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 fn backend(model: FakeModel, budget_ms: u64) -> Pipeline {
     let runtime = Runtime::new(
         SystemInfo {
@@ -518,4 +519,188 @@ fn sentence_candidates_without_model_falls_back_to_dictionary() {
             "今日はこうえんに行く",
         ],
     );
+}
+
+/// 取り消し信号が立つまで `convert` を待ち続けるモデル（`Cancelled` で終わる）
+struct BlockingModel {
+    started: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl nagi_infer::ConversionModel for BlockingModel {
+    fn id(&self) -> &str {
+        "blocking"
+    }
+
+    fn convert(
+        &mut self,
+        req: &nagi_infer::ConvertRequest,
+    ) -> Result<Vec<nagi_infer::Hypothesis>, nagi_infer::InferError> {
+        self.started.store(true, Ordering::SeqCst);
+        while !req.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        Err(nagi_infer::InferError::Cancelled)
+    }
+}
+
+/// 同期予算を超えて走り続ける推論は、`cancel_pending`（Cancel / Reset / FocusOut）で打ち切られる
+#[test]
+fn cancel_pending_aborts_running_inference() {
+    let started = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let runtime = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        true,
+        Tunables {
+            sync_budget: Duration::from_secs(30),
+            ..Tunables::default()
+        },
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let pipeline = Arc::new(Pipeline::new(
+        Some(dict()),
+        Some(Box::new(BlockingModel {
+            started: started.clone(),
+            cancelled: cancelled.clone(),
+        })),
+        runtime,
+    ));
+    let p = pipeline.clone();
+    let handle = std::thread::spawn(move || p.convert_sentence("こうえん", ""));
+    wait_until("推論が始まる", || started.load(Ordering::SeqCst));
+    assert!(!cancelled.load(Ordering::SeqCst));
+    pipeline.cancel_pending();
+    wait_until("推論が打ち切られる", || {
+        cancelled.load(Ordering::SeqCst)
+    });
+    // 呼び出し側も取り消しを受けて辞書の結果で戻る
+    let segs = handle.join().unwrap();
+    assert!(!segs.is_empty());
+}
+
+/// ドラフト（`draft_surface`）の受け渡しを記録するモデル
+struct DraftRecorder {
+    drafts: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+}
+
+impl nagi_infer::ConversionModel for DraftRecorder {
+    fn id(&self) -> &str {
+        "draft-recorder"
+    }
+
+    fn convert(
+        &mut self,
+        req: &nagi_infer::ConvertRequest,
+    ) -> Result<Vec<nagi_infer::Hypothesis>, nagi_infer::InferError> {
+        self.drafts.lock().unwrap().push(req.draft_surface.clone());
+        Ok(vec![nagi_infer::Hypothesis {
+            surface: "公園".into(),
+            score: 0.0,
+        }])
+    }
+}
+
+/// `speculative_decoding` の設定に応じて辞書の 1-best が `draft_surface` に渡る
+#[test]
+fn speculative_decoding_passes_dict_draft_only_when_enabled() {
+    for speculative in [true, false] {
+        let drafts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = Runtime::new(
+            SystemInfo {
+                total_memory_mb: 16384,
+                cpu_cores: 8,
+                has_gpu: false,
+            },
+            true,
+            Tunables {
+                speculative_decoding: speculative,
+                sync_budget: Duration::from_secs(5),
+                ..Tunables::default()
+            },
+            Learner::new(LearnConfig::default()),
+            None,
+        );
+        let pipeline = Pipeline::new(
+            Some(dict()),
+            Some(Box::new(DraftRecorder {
+                drafts: drafts.clone(),
+            })),
+            runtime,
+        );
+        let segs = pipeline.convert_sentence("こうえん", "");
+        assert_eq!(segs[0].surface, "公園");
+        let recorded = drafts.lock().unwrap();
+        assert_eq!(
+            recorded.as_slice(),
+            &[if speculative {
+                Some("公園".to_string())
+            } else {
+                None
+            }]
+        );
+    }
+}
+
+/// Engine の Cancel / Reset / FocusOut で実行中のバックエンド推論がキャンセルされる
+#[test]
+fn engine_cancel_reset_and_focus_out_abort_pending_inference() {
+    use nagi_engine::{Engine, EngineConfig, parse_key};
+    use nagi_protocol::methods::TouchAction;
+
+    for trigger in ["cancel", "reset", "focus_out"] {
+        let started = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let runtime = Runtime::new(
+            SystemInfo {
+                total_memory_mb: 16384,
+                cpu_cores: 8,
+                has_gpu: false,
+            },
+            true,
+            Tunables {
+                sync_budget: Duration::from_secs(30),
+                ..Tunables::default()
+            },
+            Learner::new(LearnConfig::default()),
+            None,
+        );
+        let pipeline = Arc::new(Pipeline::new(
+            Some(dict()),
+            Some(Box::new(BlockingModel {
+                started: started.clone(),
+                cancelled: cancelled.clone(),
+            })),
+            runtime,
+        ));
+        let p = pipeline.clone();
+        let handle = std::thread::spawn(move || p.convert_sentence("こうえん", ""));
+        wait_until("推論が始まる", || started.load(Ordering::SeqCst));
+
+        let mut engine = Engine::new(pipeline, EngineConfig::default());
+        for c in ['k', 'a'] {
+            engine.process_key("s", &parse_key(&c.to_string()).unwrap());
+        }
+        match trigger {
+            "cancel" => {
+                engine.perform_action("s", &TouchAction::Cancel);
+            }
+            "reset" => {
+                engine.reset("s");
+            }
+            _ => {
+                engine.focus_out("s");
+            }
+        }
+        wait_until("Engine 操作で推論が中断される", || {
+            cancelled.load(Ordering::SeqCst)
+        });
+        let _ = handle.join().unwrap();
+    }
 }

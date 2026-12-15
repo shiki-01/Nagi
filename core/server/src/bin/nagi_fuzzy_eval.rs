@@ -899,6 +899,8 @@ fn run_rescore(a: &RescoreArgs<'_>) {
                     profile: None,
                     max_new_tokens: reading.chars().count() * 3 + 8,
                     beam_width: 1,
+                    draft_surface: None,
+                    cancel: None,
                 };
                 out.push(*m.score(&req, std::slice::from_ref(surface)).ok()?.first()?);
             }

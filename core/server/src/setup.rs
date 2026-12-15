@@ -239,16 +239,28 @@ pub fn engine_config_from(config: &Config) -> (EngineConfig, Vec<Event>) {
             },
             fuzzy_input: config.input.fuzzy.enabled,
             retro_review: config.input.fuzzy.enabled && config.input.fuzzy.retro_review,
-            auto_english: match config.input.auto_english.mode {
-                nagi_config::AutoEnglishMode::Off => AutoEnglishMode::Off,
-                nagi_config::AutoEnglishMode::Conservative => AutoEnglishMode::Conservative,
-                nagi_config::AutoEnglishMode::Standard => AutoEnglishMode::Standard,
-                nagi_config::AutoEnglishMode::Aggressive => AutoEnglishMode::Aggressive,
-            },
+            auto_english: engine_auto_english(config.input.auto_english.mode),
+            auto_english_apps: config
+                .input
+                .auto_english
+                .app_overrides
+                .iter()
+                .map(|(app, mode)| (app.to_lowercase(), engine_auto_english(*mode)))
+                .collect(),
             apps: apps_config_from(&config.apps),
         },
         events,
     )
+}
+
+/// 設定の英語自動判定の強さを engine の型へ
+fn engine_auto_english(mode: nagi_config::AutoEnglishMode) -> AutoEnglishMode {
+    match mode {
+        nagi_config::AutoEnglishMode::Off => AutoEnglishMode::Off,
+        nagi_config::AutoEnglishMode::Conservative => AutoEnglishMode::Conservative,
+        nagi_config::AutoEnglishMode::Standard => AutoEnglishMode::Standard,
+        nagi_config::AutoEnglishMode::Aggressive => AutoEnglishMode::Aggressive,
+    }
 }
 
 /// `[apps]` の設定から engine のアプリ設定を作る
@@ -687,6 +699,12 @@ pub fn build_with_loader(options: &ServerOptions, loader: Option<ModelLoader>) -
         user_dir
             .as_ref()
             .map(|d| d.join(crate::english_words::FILE_NAME)),
+    );
+    // 英語の自動判定に対する学習（確定による昇格・かな戻しによる抑制）
+    runtime.set_auto_english_path(
+        user_dir
+            .as_ref()
+            .map(|d| d.join(crate::auto_english::FILE_NAME)),
     );
     // アプリごとの入力モードの記憶（`[apps] remember_mode`。アプリの識別子とモードだけ）
     runtime.set_app_modes_path(

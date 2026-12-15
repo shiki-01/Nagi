@@ -1003,15 +1003,22 @@ impl Server {
                 self.require_initialized()?;
                 let p: SetContextParams = params(req)?;
                 let cleared = self.engine_lock().set_context(&p.session_id.clone(), &p);
-                // 文脈が変わって入力中のサジェストを捨てたら、消えた差分を届けて新しい文脈で作り直す
-                if let Some(r) = cleared
-                    && let Some(candidates) = r.candidates
-                {
-                    self.runtime.push_candidates_update(UpdateCandidatesParams {
-                        session_id: p.session_id.clone(),
-                        revision: r.revision,
-                        candidates,
-                    });
+                // 文脈が変わって入力中のサジェスト・段階 3 英語表示を捨てたら、差分を届けて作り直す
+                if let Some(r) = cleared {
+                    if let Some(preedit) = r.preedit {
+                        self.runtime.push_preedit_update(UpdatePreeditParams {
+                            session_id: p.session_id.clone(),
+                            revision: r.revision,
+                            preedit,
+                        });
+                    }
+                    if let Some(candidates) = r.candidates {
+                        self.runtime.push_candidates_update(UpdateCandidatesParams {
+                            session_id: p.session_id.clone(),
+                            revision: r.revision,
+                            candidates,
+                        });
+                    }
                 }
                 self.maybe_schedule_composing_candidates(&p.session_id);
                 self.maybe_schedule_retro_review(&p.session_id);

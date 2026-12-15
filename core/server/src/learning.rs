@@ -70,4 +70,9 @@ impl CommitObserver for LearningObserver {
         }
         self.runtime.learn_forget(reading, surface)
     }
+
+    fn on_auto_english(&self, ctx: &CommitContext<'_>, raw: &str, english: bool) {
+        self.runtime
+            .auto_english_record(ctx.secure_input, ctx.app_id, raw, english);
+    }
 }

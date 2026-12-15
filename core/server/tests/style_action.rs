@@ -205,3 +205,33 @@ fn cancel_while_running_discards_late_result() {
     );
     assert!(notes.is_empty(), "取り消した結果は届かない: {notes:?}");
 }
+
+#[test]
+fn cancel_signals_running_transform() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let mock = Arc::new(Mock {
+        available: true,
+        result: Ok("本日".into()),
+        gate: Some(gate.clone()),
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut s = server(mock.clone());
+    init(&mut s);
+    key(&mut s, 2, 'k');
+    key(&mut s, 20, 'a');
+    ctrl_t_with_notes(&mut s, 3);
+    let token = loop {
+        if let Some(r) = mock.seen.lock().unwrap().first() {
+            break r.cancel.clone();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!token.is_cancelled(), "実行中は立たない");
+    call(
+        &mut s,
+        json!({"jsonrpc":"2.0","id":4,"method":"perform_action","params":{
+            "session_id":"s","action":{"type":"cancel"}}}),
+    );
+    assert!(token.is_cancelled(), "Esc で推論側へ取り消しが伝わる");
+    gate.store(true, Ordering::SeqCst);
+}

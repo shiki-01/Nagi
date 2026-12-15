@@ -116,8 +116,11 @@ impl StyleBackend for ConfiguredStyleBackend {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             llama
-                .generate(&path, &prompt)
-                .map_err(|e| format!("スタイル変換に失敗しました（{e}）"))
+                .generate(&path, &prompt, &req.text, Some(&req.cancel.flag()))
+                .map_err(|e| match e {
+                    nagi_infer::InferError::Cancelled => "スタイル変換を取り消しました".to_string(),
+                    e => format!("スタイル変換に失敗しました（{e}）"),
+                })
         }
         #[cfg(not(feature = "llama"))]
         {
@@ -152,6 +155,7 @@ mod tests {
             text: "機密".into(),
             persona: None,
             secure_input: true,
+            cancel: Default::default(),
         }
     }
 

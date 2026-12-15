@@ -275,3 +275,381 @@ fn spellings_with_real_data_if_available() {
     assert!(top3 * 100 >= total * 60, "{missed:?}");
     assert!(noisy.len() * 100 <= neg * 10, "{noisy:?}");
 }
+
+#[test]
+fn learning_promotes_and_suppresses_auto_english_judgement() {
+    use nagi_engine::{AutoEnglishMode, CommitContext, Engine, EngineConfig, parse_key};
+    use nagi_protocol::methods::TouchAction;
+    use nagi_server::learning::LearningObserver;
+
+    let dir =
+        std::env::temp_dir().join(format!("nagi-server-auto-en-learn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let rt = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables::from_config(&Config::default()),
+        Learner::new(LearnConfig::default()),
+        Some(dir.join("learning.tsv")),
+    );
+    rt.set_auto_english_path(Some(dir.join(nagi_server::auto_english::FILE_NAME)));
+
+    let mut p = Pipeline::new(
+        Some(dict_with_extra(EXTRA)),
+        Some(Box::new(FakeModel::new(&[]))),
+        rt.clone(),
+    );
+    p.set_english_lexicon(Some(lexicon(&[("typescript", 70)])));
+    let p = Arc::new(p);
+
+    // 初期状態: kubectl（語彙なし）は Mid、typescript（語彙あり）は High
+    assert_eq!(level(&p, "kubectl"), Level::Mid);
+    assert_eq!(level(&p, "typescript"), Level::High);
+
+    let mut e = Engine::new(
+        p.clone(),
+        EngineConfig {
+            auto_english: AutoEnglishMode::Standard,
+            ..EngineConfig::default()
+        },
+    );
+    e.set_commit_observer(Arc::new(LearningObserver::new(rt.clone())));
+
+    // 1. kubectl を Space の候補から選んで確定 → 次回から High へ昇格
+    for c in "kubectl".chars() {
+        e.process_key("s", &parse_key(&c.to_string()).unwrap());
+    }
+    let r = e.process_key("s", &parse_key("Space").unwrap());
+    let items: Vec<String> = r
+        .candidates
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.surface)
+        .collect();
+    let idx = items.iter().position(|s| s == "kubectl").unwrap();
+    for _ in 0..idx {
+        e.process_key("s", &parse_key("Space").unwrap());
+    }
+    let c = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(c.commit.as_deref(), Some("kubectl"));
+    assert_eq!(level(&p, "kubectl"), Level::High);
+
+    // 昇格した kubectl は 段階 2 で 1 回目の Space から先頭になる
+    for c in "kubectl".chars() {
+        e.process_key("s", &parse_key(&c.to_string()).unwrap());
+    }
+    let r = e.process_key("s", &parse_key("Space").unwrap());
+    assert_eq!(r.preedit.unwrap().text, "kubectl");
+    e.perform_action("s", &TouchAction::Cancel);
+    e.perform_action("s", &TouchAction::Cancel);
+
+    // 2. typescript を F6（ひらがな）へ戻す → 抑制されて Mid 未満になる
+    for c in "typescript".chars() {
+        e.process_key("s", &parse_key(&c.to_string()).unwrap());
+    }
+    let r = e.process_key("s", &parse_key("Space").unwrap());
+    assert_eq!(r.preedit.unwrap().text, "typescript");
+    e.perform_action("s", &TouchAction::ToHiragana);
+    e.process_key("s", &parse_key("Enter").unwrap());
+    assert!(level(&p, "typescript") < Level::Mid);
+
+    // 3. もう一度英語として確定し直せば再び High へ戻る
+    p.set_session_context(&CommitContext {
+        session_id: "s",
+        app_id: None,
+        secure_input: false,
+    });
+    rt.auto_english_record(false, None, "typescript", true);
+    assert_eq!(level(&p, "typescript"), Level::High);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn learning_for_auto_english_is_not_recorded_or_read_in_secure_input_or_disabled_app() {
+    use nagi_engine::CommitContext;
+
+    let mut config = Config::default();
+    config.learning.disabled_apps = vec!["com.example.vault".to_string()];
+    let rt = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables::from_config(&config),
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let mut p = Pipeline::new(
+        Some(dict_with_extra(EXTRA)),
+        Some(Box::new(FakeModel::new(&[]))),
+        rt.clone(),
+    );
+    p.set_english_lexicon(Some(lexicon(&[("typescript", 70)])));
+
+    // 1. secure input 中・停止アプリ中は記録されない
+    rt.auto_english_record(true, Some("com.example.editor"), "kubectl", true);
+    rt.auto_english_record(false, Some("com.example.vault"), "kubectl", true);
+    assert_eq!(rt.auto_english_len(), 0);
+
+    // 2. 通常時に学習させる（kubectl を昇格、typescript を抑制）
+    rt.auto_english_record(false, Some("com.example.editor"), "kubectl", true);
+    rt.auto_english_record(false, Some("com.example.editor"), "typescript", false);
+    p.set_session_context(&CommitContext {
+        session_id: "s",
+        app_id: Some("com.example.editor"),
+        secure_input: false,
+    });
+    assert_eq!(level(&p, "kubectl"), Level::High);
+    assert!(level(&p, "typescript") < Level::Mid);
+
+    // 3. secure input 中は学習を参照しない（どちらも元の判定に戻る）
+    p.set_session_context(&CommitContext {
+        session_id: "s",
+        app_id: Some("com.example.editor"),
+        secure_input: true,
+    });
+    assert_eq!(level(&p, "kubectl"), Level::Mid);
+    assert_eq!(level(&p, "typescript"), Level::High);
+
+    // 4. 停止アプリでも学習を参照しない
+    p.set_session_context(&CommitContext {
+        session_id: "s",
+        app_id: Some("com.example.vault"),
+        secure_input: false,
+    });
+    assert_eq!(level(&p, "kubectl"), Level::Mid);
+    assert_eq!(level(&p, "typescript"), Level::High);
+
+    // 5. learning.enabled = false でも記録も参照もしない
+    config.learning.enabled = false;
+    rt.apply_config(&config);
+    rt.auto_english_record(false, Some("com.example.editor"), "docker", true);
+    assert_eq!(rt.auto_english_preference("docker"), None);
+    p.set_session_context(&CommitContext {
+        session_id: "s",
+        app_id: Some("com.example.editor"),
+        secure_input: false,
+    });
+    assert_eq!(level(&p, "kubectl"), Level::Mid);
+    assert_eq!(level(&p, "typescript"), Level::High);
+}
+
+#[test]
+fn auto_english_learning_persists_with_flush_lock_and_clears() {
+    use nagi_learn::FlushLock;
+    use std::time::Instant;
+
+    let dir = std::env::temp_dir().join(format!("nagi-auto-en-flush-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(nagi_server::auto_english::FILE_NAME);
+
+    let rt = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables::from_config(&Config::default()),
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    rt.set_auto_english_path(Some(path.clone()));
+    rt.auto_english_record(false, None, "kubernetes", true);
+
+    // 他プロセスが FlushLock を保持していても、変換経路（参照・記録）はブロックしない
+    let held = FlushLock::acquire(&path, None).unwrap().unwrap();
+    let rt2 = rt.clone();
+    let flusher = std::thread::spawn(move || rt2.flush_learning(true));
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let t0 = Instant::now();
+    assert_eq!(
+        rt.auto_english_preference("kubernetes").map(|p| p.english),
+        Some(1)
+    );
+    rt.auto_english_record(false, None, "rustlang", true);
+    assert!(t0.elapsed() < std::time::Duration::from_millis(500));
+    flusher.join().unwrap();
+    assert!(!path.exists(), "ロック中は書かれずに dirty のまま残る");
+    drop(held);
+
+    rt.flush_learning(true);
+    assert!(path.exists());
+
+    // 新しい Runtime へ読み込み直せる
+    let rt_reloaded = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables::from_config(&Config::default()),
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    rt_reloaded.set_auto_english_path(Some(path.clone()));
+    assert_eq!(rt_reloaded.auto_english_len(), 2);
+    assert_eq!(
+        rt_reloaded
+            .auto_english_preference("kubernetes")
+            .map(|p| p.english),
+        Some(1)
+    );
+
+    // 全削除でファイルも消える
+    rt_reloaded.learn_clear();
+    assert_eq!(rt_reloaded.auto_english_len(), 0);
+    assert!(!path.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn server_rpc_applies_app_overrides_and_learning() {
+    use nagi_server::{Server, ServerOptions, build};
+    use serde_json::{Value, json};
+
+    let dir = std::env::temp_dir().join(format!("nagi-srv-auto-en-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+        dir.join("config.toml"),
+        "[apps]\ncode_mode = \"keep\"\n\n[input.auto_english]\nmode = \"conservative\"\n\n[input.auto_english.app_overrides]\n\"com.apple.Terminal\" = \"standard\"\n\"com.microsoft.VSCode\" = \"aggressive\"\n",
+    )
+    .unwrap();
+    let mut built = build(&ServerOptions {
+        data_dir: None,
+        user_dir: Some(dir.clone()),
+        config_path: Some(dir.join("config.toml")),
+        use_llm: false,
+        ..ServerOptions::default()
+    });
+    built.pipeline = Arc::new({
+        let mut p = Pipeline::new(
+            Some(dict_with_extra(EXTRA)),
+            Some(Box::new(FakeModel::new(&[]))),
+            built.runtime.clone(),
+        );
+        p.set_english_lexicon(Some(lexicon(&[("typescript", 70)])));
+        p
+    });
+    let mut s = Server::from_built(built);
+    let call = |s: &mut Server, id: i64, method: &str, params: Value| -> Value {
+        let lines = s.handle_line(
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string(),
+        );
+        let v: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert!(v.get("error").is_none(), "RPC error for {method}: {v}");
+        v
+    };
+    let type_word = |s: &mut Server, base_id: i64, word: &str| -> String {
+        let mut last = String::new();
+        for (i, ch) in word.chars().enumerate() {
+            let r = call(
+                s,
+                base_id + i as i64,
+                "process_key",
+                json!({"session_id":"s","keysym":ch as u32,"keycode":0,"text":ch.to_string(),
+                       "modifiers":{"shift":false,"ctrl":false,"alt":false,"meta":false},"kind":"down"}),
+            );
+            if let Some(t) = r["result"]["preedit"]["text"].as_str() {
+                last = t.to_string();
+            }
+        }
+        last
+    };
+    call(
+        &mut s,
+        1,
+        "initialize",
+        json!({"protocol_version":1,"client_name":"t","client_version":"0","os":"macos"}),
+    );
+
+    // 規定アプリ: Conservative（入力中はかな、Space の 2 番目に ASCII）
+    call(
+        &mut s,
+        2,
+        "set_context",
+        json!({"session_id":"s","app_id":"com.apple.Notes"}),
+    );
+    assert_eq!(
+        type_word(&mut s, 10, "typescript"),
+        reading_of("typescript")
+    );
+    let sp = call(
+        &mut s,
+        25,
+        "perform_action",
+        json!({"session_id":"s","action":{"type":"space"}}),
+    );
+    assert_eq!(
+        sp["result"]["candidates"]["items"][1]["surface"],
+        "typescript"
+    );
+    assert_ne!(
+        sp["result"]["candidates"]["items"][0]["surface"],
+        "typescript"
+    );
+    call(&mut s, 26, "reset", json!({"session_id":"s"}));
+
+    // Terminal: Standard（入力中はかな、Space で先頭に昇格）
+    call(
+        &mut s,
+        3,
+        "set_context",
+        json!({"session_id":"s","app_id":"com.apple.Terminal"}),
+    );
+    assert_eq!(
+        type_word(&mut s, 30, "typescript"),
+        reading_of("typescript")
+    );
+    let sp = call(
+        &mut s,
+        45,
+        "perform_action",
+        json!({"session_id":"s","action":{"type":"space"}}),
+    );
+    assert_eq!(sp["result"]["preedit"]["text"], "typescript");
+    assert_eq!(
+        sp["result"]["candidates"]["items"][0]["surface"],
+        "typescript"
+    );
+    call(&mut s, 46, "reset", json!({"session_id":"s"}));
+
+    // VSCode: Aggressive（入力中から typescript に切り替わり、commit で確定＋学習される）
+    call(
+        &mut s,
+        4,
+        "set_context",
+        json!({"session_id":"s","app_id":"com.microsoft.VSCode"}),
+    );
+    assert_eq!(type_word(&mut s, 50, "typescript"), "typescript");
+    let c = call(
+        &mut s,
+        65,
+        "perform_action",
+        json!({"session_id":"s","action":{"type":"commit"}}),
+    );
+    assert_eq!(c["result"]["commit"], "typescript");
+
+    // focus_out で auto_english.tsv に保存され、clear_learning で消える
+    call(&mut s, 70, "focus_out", json!({"session_id":"s"}));
+    assert!(dir.join(nagi_server::auto_english::FILE_NAME).exists());
+    call(&mut s, 71, "clear_learning", json!({}));
+    assert!(!dir.join(nagi_server::auto_english::FILE_NAME).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
