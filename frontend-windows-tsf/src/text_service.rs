@@ -929,6 +929,20 @@ impl Core {
             MenuCommand::RunVerify => langbar::run_verify(kind, path),
             MenuCommand::ApplyUpdate => langbar::run_apply_update(kind, path),
             MenuCommand::CheckUpdate => langbar::run_check_update(kind, path),
+            MenuCommand::RegisterSelection => self.register_selection(kind, path),
+        }
+    }
+
+    /// 選択中の文字列を単語として設定画面のユーザー辞書に渡す。選択が単語として使えなければ知らせるだけ
+    fn register_selection(&self, kind: &str, exe: &std::path::Path) {
+        let word = self
+            .focused_context()
+            .and_then(|context| edit::read_selection_text(&context, self.client_id.get()))
+            .and_then(|text| nagi_windows::register_word::candidate_word(&text));
+        match word {
+            Some(word) => langbar::run_register_word(kind, exe, &word),
+            None => self
+                .show_toast("辞書に登録する文字列（改行を含まない 64 文字まで）を選択してください"),
         }
     }
 
@@ -1402,7 +1416,10 @@ impl Core {
     /// 範囲の文字列は同期の編集セッションで読む（アプリが文書ロックを持つ最中に呼ばれたら失敗する）。
     /// コアの `reconvert` で変換中になった状態は、候補を作ったらすぐ `reset` で戻す
     /// （候補を選ぶかどうかはアプリ側で、確定は `replace_range` が行う）
-    pub(crate) fn reconversion_candidates(&self, range: &ITfRange) -> Result<Vec<String>> {
+    pub(crate) fn reconversion_candidates(
+        &self,
+        range: &ITfRange,
+    ) -> Result<(String, Vec<String>)> {
         let fail = || windows::core::Error::from(E_FAIL);
         // 入力中は再変換しない（`reconvert` と同じ）
         if self.is_composing() {
@@ -1417,22 +1434,62 @@ impl Core {
         if candidates.is_empty() {
             Err(fail())
         } else {
-            Ok(candidates)
+            Ok((text.to_owned(), candidates))
         }
     }
 
-    /// 再変換の候補が選ばれた。範囲の文字列を置き換える
-    pub(crate) fn replace_range(&self, range: ITfRange, text: String) -> Result<()> {
+    /// 再変換の候補が選ばれた。範囲の文字列を置き換え、同じ候補をコアにも確定させて学習させる
+    /// （`original` は再変換にかけた元の文字列）
+    pub(crate) fn replace_range(
+        &self,
+        range: ITfRange,
+        original: &str,
+        text: String,
+    ) -> Result<()> {
         let context = self
             .focused_context()
             .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let chosen = text.clone();
         edit::replace_range_text(
             &context,
             self.client_id.get(),
             range,
             text,
             Timing::Deferred,
-        )
+        )?;
+        self.learn_reconversion(original, &chosen);
+        Ok(())
+    }
+
+    /// 再変換でアプリが選んだ候補を、コアで選んで確定する（学習のため。確定文字列は使わない。
+    /// 範囲の置き換えは済んでいる）。失敗しても利用者の操作には影響させない
+    fn learn_reconversion(&self, original: &str, chosen: &str) {
+        // 入力中のセッションを壊さない
+        if self.is_composing() {
+            return;
+        }
+        let Ok(result) = self
+            .engine
+            .reconvert(&self.session_id, original, RECONVERT_TIMEOUT)
+        else {
+            let _ = self.engine.reset(&self.session_id);
+            return;
+        };
+        if let Some(index) = nagi_windows::reconvert::engine_choice(&result, chosen)
+            && self
+                .engine
+                .select_candidate(&self.session_id, index)
+                .is_err()
+        {
+            let _ = self.engine.reset(&self.session_id);
+            return;
+        }
+        let committed = self
+            .engine
+            .perform_action(&self.session_id, TouchAction::Commit);
+        if committed.is_err() {
+            let _ = self.engine.reset(&self.session_id);
+        }
     }
 
     /// アプリや OS からの再変換（`ITfFnReconversion::Reconvert`）

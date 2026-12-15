@@ -52,6 +52,7 @@ pub mod preedit_style;
 pub mod process;
 pub mod process_memory;
 pub mod reconvert;
+pub mod register_word;
 pub mod registration;
 pub mod retro;
 pub mod revision;

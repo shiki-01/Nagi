@@ -21,6 +21,36 @@ pub const RECONVERT_READ_LIMIT: usize = RECONVERT_MAX_UTF16 + 1;
 /// `GetReconversion` が返す候補の最大数（候補一覧を出すアプリの表示に収まる程度。実測なし）
 pub const MAX_RANGE_CANDIDATES: usize = 30;
 
+/// 注目文節の各候補を範囲全体の文字列にしたもの（`(候補のインデックス, 範囲全体の文字列)`）。
+/// 注目文節が無い・範囲が不正な（サロゲートペアの途中で切れる）ものは含めない
+fn joined_items(result: &ProcessKeyResult) -> Vec<(u32, String)> {
+    let Some(preedit) = &result.preedit else {
+        return Vec::new();
+    };
+    let focused = preedit
+        .focus
+        .and_then(|i| preedit.segments.get(i as usize))
+        .map(|seg| seg.range);
+    let (Some(range), Some(view)) = (focused, &result.candidates) else {
+        return Vec::new();
+    };
+    let units: Vec<u16> = preedit.text.encode_utf16().collect();
+    let (start, end) = (range.start as usize, range.end as usize);
+    if start > end || end > units.len() {
+        return Vec::new();
+    }
+    view.items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let mut joined = units[..start].to_vec();
+            joined.extend(item.surface.encode_utf16());
+            joined.extend_from_slice(&units[end..]);
+            String::from_utf16(&joined).ok().map(|s| (index as u32, s))
+        })
+        .collect()
+}
+
 /// 再変換の応答から、**範囲全体を置き換える**候補文字列を作る。
 ///
 /// `ITfFnReconversion` の候補は対象の範囲全体の代わりになる文字列だが、コアの候補は注目文節
@@ -31,34 +61,28 @@ pub fn range_candidates(result: &ProcessKeyResult) -> Vec<String> {
     let Some(preedit) = &result.preedit else {
         return Vec::new();
     };
-    let text = &preedit.text;
     let mut out: Vec<String> = Vec::new();
-    let mut push = |s: String| {
+    let all = std::iter::once(preedit.text.clone())
+        .chain(joined_items(result).into_iter().map(|(_, s)| s));
+    for s in all {
         if !s.is_empty() && out.len() < MAX_RANGE_CANDIDATES && !out.contains(&s) {
             out.push(s);
         }
-    };
-    push(text.clone());
-    let focused = preedit
-        .focus
-        .and_then(|i| preedit.segments.get(i as usize))
-        .map(|seg| seg.range);
-    if let (Some(range), Some(view)) = (focused, &result.candidates) {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let (start, end) = (range.start as usize, range.end as usize);
-        if start <= end && end <= units.len() {
-            for item in &view.items {
-                let mut joined = units[..start].to_vec();
-                joined.extend(item.surface.encode_utf16());
-                joined.extend_from_slice(&units[end..]);
-                // 分割位置がサロゲートペアの途中にあるなど不正な場合は捨てる
-                if let Ok(s) = String::from_utf16(&joined) {
-                    push(s);
-                }
-            }
-        }
     }
     out
+}
+
+/// アプリが選んだ範囲全体の文字列 `chosen` を、コアの候補のインデックス（`select_candidate`）に戻す。
+/// アプリが候補を確定したとき、コアにも同じ候補を選んで確定させる（学習させる）のに使う。
+/// `None` は選び直し不要（既定の変換結果と同じ、またはコアに無い文字列）
+pub fn engine_choice(result: &ProcessKeyResult, chosen: &str) -> Option<u32> {
+    let preedit = result.preedit.as_ref()?;
+    if preedit.text == chosen {
+        return None;
+    }
+    joined_items(result)
+        .into_iter()
+        .find_map(|(index, s)| (s == chosen).then_some(index))
 }
 
 #[cfg(test)]
@@ -178,5 +202,21 @@ mod tests {
         let s = "😀".repeat(RECONVERT_MAX_UTF16 / 2);
         assert!(eligible_text(&s).is_some());
         assert!(eligible_text(&format!("{s}😀")).is_none());
+    }
+
+    #[test]
+    fn engine_choice_maps_the_chosen_range_text_to_a_candidate_index() {
+        let r = result(
+            "今日は晴れ",
+            vec![segment("今日は", 0, 3), segment("晴れ", 3, 5)],
+            Some(0),
+            &["今日は", "京は", "強は"],
+        );
+        assert_eq!(engine_choice(&r, "京は晴れ"), Some(1));
+        assert_eq!(engine_choice(&r, "強は晴れ"), Some(2));
+        // 既定のまま・コアに無い文字列は選び直さない
+        assert_eq!(engine_choice(&r, "今日は晴れ"), None);
+        assert_eq!(engine_choice(&r, "別の文字列"), None);
+        assert_eq!(engine_choice(&ProcessKeyResult::default(), "x"), None);
     }
 }

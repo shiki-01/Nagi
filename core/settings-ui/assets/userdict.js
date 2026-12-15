@@ -190,10 +190,10 @@
     function labelled(btn, text) { btn.setAttribute("aria-label", text); return btn; }
 
     // ---- 追加・編集 ----
-    function openEntryDialog(item) {
+    function openEntryDialog(item, prefillSurface) {
       var editing = !!item;
       var reading = textInput(ui, "ud-reading", item ? item.reading : "", "例: こうえん");
-      var surface = textInput(ui, "ud-surface", item && item.pos !== SNIPPET ? item.surface : "", "例: 公園");
+      var surface = textInput(ui, "ud-surface", item && item.pos !== SNIPPET ? item.surface : (prefillSurface || ""), "例: 公園");
       var snippetText = el("textarea", { id: "ud-snippet", "class": "field", spellcheck: "false", rows: "4" });
       snippetText.value = item && item.pos === SNIPPET ? item.surface : "";
       var pos = el("select", { id: "ud-pos", "class": "field" });
@@ -434,7 +434,11 @@
       section
     ]);
     if (ud.data) draw();
-    load(true);
+    // 選択範囲からの登録（--register-word）: 一度だけ、単語の欄に入れた追加ダイアログを開く
+    var prefill = window.NagiRegisterWord;
+    window.NagiRegisterWord = null;
+    var loaded = load(true);
+    if (typeof prefill === "string" && prefill !== "") loaded.then(function () { openEntryDialog(null, prefill); });
     return out;
   }
 

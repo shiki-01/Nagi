@@ -12,6 +12,8 @@ const KEYMAP_JS: &str = include_str!("../assets/keymap.js");
 const USERDICT_JS: &str = include_str!("../assets/userdict.js");
 const USERDICT_CSS: &str = include_str!("../assets/userdict.css");
 const BACKUP_JS: &str = include_str!("../assets/backup.js");
+const FUZZY_JS: &str = include_str!("../assets/fuzzy.js");
+const DATA_JS: &str = include_str!("../assets/data.js");
 const BACKUP_CSS: &str = include_str!("../assets/backup.css");
 const MOTION_CSS: &str = include_str!("../assets/motion.css");
 const ICON_SVG: &str = include_str!("../assets/icon.svg");
@@ -28,7 +30,7 @@ pub struct StaticAsset {
 }
 
 /// 配る静的ファイルの一覧（HTML が参照するものだけ）
-pub const STATIC_ASSETS: [StaticAsset; 9] = [
+pub const STATIC_ASSETS: [StaticAsset; 11] = [
     StaticAsset {
         path: "/app.css",
         content_type: "text/css; charset=utf-8",
@@ -58,6 +60,16 @@ pub const STATIC_ASSETS: [StaticAsset; 9] = [
         path: "/backup.js",
         content_type: "text/javascript; charset=utf-8",
         body: BACKUP_JS,
+    },
+    StaticAsset {
+        path: "/fuzzy.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: FUZZY_JS,
+    },
+    StaticAsset {
+        path: "/data.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: DATA_JS,
     },
     StaticAsset {
         path: "/backup.css",

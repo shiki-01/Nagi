@@ -257,6 +257,20 @@ pub fn read_range_text(context: &ITfContext, client_id: u32, range: &ITfRange) -
     out.borrow_mut().take()
 }
 
+/// 現在の選択範囲の文字列を読む（同期・読み取り）。選択が無い・読めなければ `None`
+pub fn read_selection_text(context: &ITfContext, client_id: u32) -> Option<String> {
+    let out: Rc<RefCell<Option<String>>> = Rc::default();
+    let slot = Rc::clone(&out);
+    let ctx = context.clone();
+    run(context, client_id, Timing::Sync, false, move |ec| {
+        let range = selection_range(&ctx, ec)?;
+        *slot.borrow_mut() = Some(range_text(&range, ec)?);
+        Ok(())
+    })
+    .ok()?;
+    out.borrow_mut().take()
+}
+
 /// 範囲の文字列を `text` に置き換え、キャレットを末尾に置く（再変換の候補の確定）
 pub fn replace_range_text(
     context: &ITfContext,

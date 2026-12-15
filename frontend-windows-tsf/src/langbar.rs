@@ -503,6 +503,13 @@ pub fn open_settings_gui_from_module(kind: &str) -> bool {
     true
 }
 
+/// 設定画面を、選択した単語を入れたユーザー辞書の「単語を追加」で開く（`--register-word`）
+pub fn run_register_word(kind: &str, exe: &Path, word: &str) {
+    let file = wide(&exe.display().to_string());
+    let arguments = wide(&nagi_windows::register_word::arguments(word));
+    shell_open(kind, PCWSTR(file.as_ptr()), PCWSTR(arguments.as_ptr()));
+}
+
 /// 設定画面を更新セクションで開き、更新の確認を自動で実行する（`--section update --auto-check`）
 pub fn run_check_update(kind: &str, exe: &Path) {
     let file = wide(&exe.display().to_string());

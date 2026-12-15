@@ -311,6 +311,21 @@ impl EngineHost {
         Ok(result)
     }
 
+    /// 変換中の候補を選ぶ（再変換でアプリが選んだ候補をコアに学習させるのに使う）
+    pub fn select_candidate(
+        &self,
+        session_id: &str,
+        index: u32,
+    ) -> Result<ProcessKeyResult, ClientError> {
+        let params = nagi_protocol::SelectCandidateParams {
+            session_id: session_id.to_string(),
+            index,
+        };
+        let result = self.supervisor.select_candidate(&params)?;
+        self.track(session_id, &result);
+        Ok(result)
+    }
+
     /// セッションのリセット（composition が外から終了されたとき）
     pub fn reset(&self, session_id: &str) -> Result<ProcessKeyResult, ClientError> {
         let result = self.supervisor.reset(session_id)?;

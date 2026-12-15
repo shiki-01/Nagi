@@ -63,9 +63,10 @@ impl ITfFnReconversion_Impl for Reconversion_Impl {
             .core
             .upgrade()
             .ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
-        let items = core.reconversion_candidates(&range)?;
+        let (original, items) = core.reconversion_candidates(&range)?;
         Ok(CandidateList {
             range,
+            original,
             items: Rc::new(items),
             core: self.core.clone(),
         }
@@ -86,6 +87,8 @@ impl ITfFnReconversion_Impl for Reconversion_Impl {
 #[implement(ITfCandidateList)]
 struct CandidateList {
     range: ITfRange,
+    /// 再変換にかけた元の文字列（選ばれた候補をコアに学習させるのに使う）
+    original: String,
     items: Rc<Vec<String>>,
     core: Weak<Core>,
 }
@@ -128,7 +131,7 @@ impl ITfCandidateList_Impl for CandidateList_Impl {
             .core
             .upgrade()
             .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-        core.replace_range(self.range.clone(), text.clone())
+        core.replace_range(self.range.clone(), &self.original, text.clone())
     }
 }
 

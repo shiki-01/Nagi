@@ -24,6 +24,7 @@
 pub mod assets;
 pub mod backend;
 pub mod cli;
+pub mod data;
 pub mod diag;
 pub mod diag_model;
 pub mod http;

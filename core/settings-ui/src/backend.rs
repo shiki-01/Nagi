@@ -342,7 +342,7 @@ fn run_check_update(spec: &ImserverSpec, timeout: Duration) -> Result<UpdateChec
 }
 
 /// コンソールアプリの子プロセスの黒い窓を出さない（Windows のみ）
-fn no_window(command: &mut Command) {
+pub(crate) fn no_window(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

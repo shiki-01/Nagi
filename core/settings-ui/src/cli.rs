@@ -28,6 +28,9 @@ pub struct Args {
     pub section: Option<String>,
     /// `--auto-check`: 開いたら更新の確認を自動で実行する（`--section update` と併用）
     pub auto_check: bool,
+    /// `--register-word <単語>`: 開いたらユーザー辞書の「単語を追加」を、この単語を入れた状態で出す
+    /// （TSF のメニュー「選択範囲を辞書に登録」から渡される）。制御文字を含む・空・長すぎる値は拒否する
+    pub register_word: Option<String>,
     /// `--diag`: 画面を開かず、実機の診断（`diag`）を実行してレポートを出力する
     pub diag: bool,
     /// `--diag-item <id>`: 診断する項目を 1 つに絞る（`--diag` のとき）
@@ -43,13 +46,32 @@ pub struct Args {
 impl Args {
     /// ブラウザで開く URL に付ける断片（`update` = 更新セクションへスクロール、
     /// `update-check` = さらに確認を自動実行）。`--auto-check` だけでも更新セクションを開く
-    pub fn start_fragment(&self) -> Option<&'static str> {
+    pub fn start_fragment(&self) -> Option<String> {
+        if let Some(word) = &self.register_word {
+            return Some(format!("register={}", percent_encode(word)));
+        }
         match (self.section.as_deref(), self.auto_check) {
-            (Some("update"), true) | (None, true) => Some("update-check"),
-            (Some("update"), false) => Some("update"),
+            (Some("update"), true) | (None, true) => Some("update-check".to_owned()),
+            (Some("update"), false) => Some("update".to_owned()),
             _ => None,
         }
     }
+}
+
+/// `--register-word` の単語の最大文字数（`frontend-windows` の `register_word::MAX_WORD_CHARS` と同じ）
+pub const MAX_REGISTER_WORD_CHARS: usize = 64;
+
+/// 断片に載せるためのパーセントエンコード（UTF-8 のバイト単位。英数字と `-_.~` 以外）
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// 引数を解析する
@@ -75,6 +97,16 @@ pub fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Args, Strin
                 out.section = Some(name);
             }
             "--auto-check" => out.auto_check = true,
+            "--register-word" => {
+                let word = value("--register-word")?.to_string_lossy().into_owned();
+                if word.is_empty()
+                    || word.chars().count() > MAX_REGISTER_WORD_CHARS
+                    || word.chars().any(char::is_control)
+                {
+                    return Err("--register-word の単語が不正です".to_owned());
+                }
+                out.register_word = Some(word);
+            }
             "--diag" => out.diag = true,
             "--diag-item" => {
                 out.diag_item = Some(value("--diag-item")?.to_string_lossy().into_owned());
@@ -220,12 +252,26 @@ mod tests {
     fn start_fragment_follows_section_and_auto_check() {
         let f = |a: &[&str]| parse(a).unwrap().start_fragment();
         assert_eq!(f(&[]), None);
-        assert_eq!(f(&["--section", "update"]), Some("update"));
+        assert_eq!(f(&["--section", "update"]).as_deref(), Some("update"));
         assert_eq!(
-            f(&["--section", "update", "--auto-check"]),
+            f(&["--section", "update", "--auto-check"]).as_deref(),
             Some("update-check")
         );
-        assert_eq!(f(&["--auto-check"]), Some("update-check"));
+        assert_eq!(f(&["--auto-check"]).as_deref(), Some("update-check"));
+    }
+
+    #[test]
+    fn register_word_becomes_an_encoded_fragment_and_bad_values_are_rejected() {
+        let a = parse(&["--register-word", "公園 a&b"]).unwrap();
+        assert_eq!(a.register_word.as_deref(), Some("公園 a&b"));
+        assert_eq!(
+            a.start_fragment().as_deref(),
+            Some("register=%E5%85%AC%E5%9C%92%20a%26b")
+        );
+        assert!(parse(&["--register-word", ""]).is_err());
+        assert!(parse(&["--register-word", "a\nb"]).is_err());
+        assert!(parse(&["--register-word", &"あ".repeat(65)]).is_err());
+        assert!(parse(&["--register-word"]).is_err());
     }
 
     #[test]

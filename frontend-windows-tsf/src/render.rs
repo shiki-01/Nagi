@@ -154,7 +154,9 @@ pub fn key_id(vk: u16, lparam: isize) -> u64 {
     // lParam の下位 16bit はリピート回数。OnTestKeyDown と OnKeyDown で値が異なることがある
     // （Windows CI の実測: 0x1E0001 と 0x1E0000）ため、照合に含めない。含めると結果の引き継ぎが
     // 外れ、同じキーをエンジンが 2 回評価してしまう
-    (u64::from(vk) << 48) ^ (lparam as u64 & 0x0000_FFFF_FFFF_0000)
+    // lParam は 32bit の値だけを使う。`isize as u64` は 32bit ビルドで符号拡張されるため、
+    // 先に 32bit に切り詰めて 32bit / 64bit で同じ識別子になるようにする
+    (u64::from(vk) << 48) ^ u64::from(lparam as u32 & 0xFFFF_0000)
 }
 
 #[cfg(test)]
@@ -319,5 +321,19 @@ mod tests {
         // リピート回数（下位16bit）の違いは同じキーとして扱う
         assert_eq!(key_id(0x41, 0x1E0001), key_id(0x41, 0x1E0000));
         assert_eq!(key_id(0x41, 0x1E0001), key_id(0x41, 0x1E0002));
+    }
+
+    #[test]
+    fn key_id_ignores_sign_extension_of_the_transition_bit() {
+        // 32bit の lParam は bit31（キーを離した遷移）が立つと isize では負になる。64bit の同じ値と一致させる
+        let low = 0xC01E_0001u32;
+        assert_eq!(
+            key_id(0x41, low as i32 as isize),
+            key_id(0x41, i64::from(low) as isize)
+        );
+        assert_eq!(
+            key_id(0x41, low as i32 as isize),
+            (0x41u64 << 48) ^ 0xC01E_0000
+        );
     }
 }

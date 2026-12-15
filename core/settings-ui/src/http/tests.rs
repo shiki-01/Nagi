@@ -704,7 +704,7 @@ fn update_backend_errors_map_to_status_and_keep_the_message() {
 fn start_fragment_is_appended_to_the_page_url_and_version_is_in_the_screen() {
     let (mut app, _, now) = app();
     assert!(!app.page_url().contains('#'));
-    app.set_start_fragment(Some("update-check"));
+    app.set_start_fragment(Some("update-check".to_owned()));
     assert_eq!(
         app.page_url(),
         format!("http://127.0.0.1:{PORT}/?t={TOKEN}#update-check")

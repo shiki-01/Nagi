@@ -101,7 +101,7 @@ pub struct WebViewOptions {
     /// `imserver` の起動条件（サーバースレッドで起動する）
     pub spec: ImserverSpec,
     /// 開いたときの断片（`update` / `update-check`。`--section update [--auto-check]`）
-    pub start_fragment: Option<&'static str>,
+    pub start_fragment: Option<String>,
     /// UI の状態（ウィンドウの位置・サイズ）の保存先。`None` なら保存も復元もしない
     pub ui_state_path: Option<PathBuf>,
     /// WebView2 のユーザーデータフォルダ（`%LOCALAPPDATA%\Nagi\webview2`）。`None` なら WebView2 の既定
@@ -231,6 +231,10 @@ fn run_with_window(hwnd: HWND, options: WebViewOptions, maximized: bool) -> Resu
                 Instant::now(),
             );
             app.load_config_path();
+            app.set_data_installer(crate::data::DataInstaller::new(
+                spec.exe.clone(),
+                spec.data_dir.clone(),
+            ));
             app.set_diag_service(diag);
             app.set_start_fragment(fragment);
             if url_tx.send(app.page_url()).is_ok() {

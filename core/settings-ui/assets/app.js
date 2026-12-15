@@ -184,7 +184,8 @@
   var EXTRA_NAV = {
     keymap: { group: "input", order: 50 },
     userdict: { group: "dict", order: 10 },
-    learning: { group: "dict", order: 30 }
+    learning: { group: "dict", order: 30 },
+    fuzzy: { group: "input", order: 40 }
   };
   var FIXED = [
     { id: "data", title: "データ・ファイル", icon: "folder", group: "system", order: 50 },
@@ -347,7 +348,7 @@
   //      group は NAV_GROUPS の id（省略時は EXTRA_NAV の既定）） ----
   var pageApi = {
     el: el, icon: icon, icons: ICONS, api: api, button: button, card: card, section: section, hero: hero, badge: badge,
-    frag: frag, toast: toast, announce: announce, loadPref: loadPref, savePref: savePref, setScreen: setScreen, itemByKey: function (k) { return itemByKey[k]; }
+    frag: frag, itemsCard: itemsCard, toast: toast, announce: announce, loadPref: loadPref, savePref: savePref, setScreen: setScreen, itemByKey: function (k) { return itemByKey[k]; }
   };
   function extraPages() { return window.NagiPages || []; }
   function extraPage(id) {
@@ -644,6 +645,7 @@
           el("div", { "class": "buttons" }, [openBtn("config.toml を開く", "config", "file"), openBtn("設定フォルダを開く", "config_dir", "folder"), openBtn("ユーザー辞書フォルダを開く", "user_dict", "folder")])
         ])
       ])),
+      window.NagiDataSection ? window.NagiDataSection(pageApi) : null,
       section("学習データ", "", card([
         el("div", { "class": "card-pad stack" }, [
           el("p", { "class": "muted", text: "変換の学習結果（よく使う変換・次語予測）をすべて削除します。元に戻せません。ユーザー辞書は消えません。" }),
@@ -918,6 +920,15 @@
   // 起動引数 --section update [--auto-check]（URL の断片）: 更新ページを開き、必要なら確認を自動実行する
   function startAction() {
     var hash = window.location.hash;
+    if (hash.indexOf("#register=") === 0) {
+      // 選択範囲からの単語登録: ユーザー辞書ページを開き、単語の欄に入れた追加ダイアログを出す
+      var word = "";
+      try { word = decodeURIComponent(hash.slice("#register=".length)); } catch (e) { word = ""; }
+      if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname + window.location.search);
+      window.NagiRegisterWord = word;
+      navigate("userdict");
+      return;
+    }
     if (hash !== "#update" && hash !== "#update-check") return;
     if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname + window.location.search);
     navigate("update");

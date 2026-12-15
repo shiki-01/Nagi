@@ -233,6 +233,9 @@ pub enum MenuCommand {
     /// 更新を手動で確認する（`nagi-settings.exe --section update --auto-check`。設定画面の更新セクションを開き、
     /// 確認を自動で実行する。decisions.md H-100）
     CheckUpdate,
+    /// 選択中の文字列をユーザー辞書に登録する（`nagi-settings.exe --register-word <単語>`。選択が単語として
+    /// 使えないときは何もしない）
+    RegisterSelection,
 }
 
 impl MenuCommand {
@@ -248,6 +251,7 @@ impl MenuCommand {
             MenuCommand::RunVerify => "verify",
             MenuCommand::ApplyUpdate => "apply_update",
             MenuCommand::CheckUpdate => "check_update",
+            MenuCommand::RegisterSelection => "register_selection",
         }
     }
 }
@@ -285,6 +289,7 @@ const ID_CHECK_UPDATE: u32 = 10;
 const ID_KATAKANA: u32 = 11;
 const ID_HANKAKU_KATAKANA: u32 = 12;
 const ID_ZENKAKU_ALNUM: u32 = 13;
+const ID_REGISTER_SELECTION: u32 = 14;
 
 /// 設定画面の実行ファイル名（DLL と同じディレクトリに置く。`install.ps1` の `$PayloadFiles`）
 pub const SETTINGS_GUI_EXE: &str = "nagi-settings.exe";
@@ -309,6 +314,7 @@ pub fn command_id(command: MenuCommand) -> u32 {
         MenuCommand::RunVerify => ID_VERIFY,
         MenuCommand::ApplyUpdate => ID_APPLY_UPDATE,
         MenuCommand::CheckUpdate => ID_CHECK_UPDATE,
+        MenuCommand::RegisterSelection => ID_REGISTER_SELECTION,
     }
 }
 
@@ -328,6 +334,7 @@ pub fn command_from_id(id: u32) -> Option<MenuCommand> {
         ID_VERIFY => Some(MenuCommand::RunVerify),
         ID_APPLY_UPDATE => Some(MenuCommand::ApplyUpdate),
         ID_CHECK_UPDATE => Some(MenuCommand::CheckUpdate),
+        ID_REGISTER_SELECTION => Some(MenuCommand::RegisterSelection),
         _ => None,
     }
 }
@@ -425,7 +432,9 @@ impl MenuTargets {
     pub fn target(&self, command: MenuCommand) -> Option<&Path> {
         match command {
             MenuCommand::SetMode(_) => None,
-            MenuCommand::OpenSettingsGui | MenuCommand::CheckUpdate => self.settings_gui.as_deref(),
+            MenuCommand::OpenSettingsGui
+            | MenuCommand::CheckUpdate
+            | MenuCommand::RegisterSelection => self.settings_gui.as_deref(),
             MenuCommand::OpenSettings => self.settings_file.as_deref(),
             MenuCommand::OpenSettingsFolder => self.settings_dir.as_deref(),
             MenuCommand::OpenUserDictFolder => self.user_dict_dir.as_deref(),
@@ -542,6 +551,7 @@ pub fn menu_entries(
     let open_items = [
         (MenuCommand::OpenSettingsGui, "設定…"),
         (MenuCommand::CheckUpdate, "更新を確認…"),
+        (MenuCommand::RegisterSelection, "選択範囲を辞書に登録…"),
         (
             MenuCommand::OpenSettings,
             "設定ファイル（config.toml）を直接開く",
@@ -658,6 +668,16 @@ mod tests {
         assert_eq!(
             toast_for(&notify(NotifyLevel::Warning, None)).as_deref(),
             Some("メッセージ")
+        );
+        // スタイル変換の失敗（style_error の警告）は理由つきで出る
+        let style = EngineEvent::Notify(NotifyParams {
+            level: NotifyLevel::Warning,
+            code: Some("style_error".to_owned()),
+            message: "スタイル変換に失敗しました".to_owned(),
+        });
+        assert_eq!(
+            toast_for(&style).as_deref(),
+            Some("スタイル変換に失敗しました")
         );
         assert!(toast_for(&notify(NotifyLevel::Error, None)).is_some());
         let update = toast_for(&notify(NotifyLevel::Info, Some("update_available"))).unwrap();
@@ -901,6 +921,7 @@ mod tests {
             MenuCommand::RunVerify,
             MenuCommand::ApplyUpdate,
             MenuCommand::CheckUpdate,
+            MenuCommand::RegisterSelection,
         ];
         let mut ids: Vec<u32> = commands.iter().map(|c| command_id(*c)).collect();
         for c in commands {
@@ -999,13 +1020,14 @@ mod tests {
                 .count();
             assert_eq!(n, 1, "{mode:?}");
         }
-        // 末尾の 7 項目は開く操作（順序込み）で、対象があるので全部選べる
+        // 末尾の 8 項目は開く操作（順序込み）で、対象があるので全部選べる
         let commands = command_entries(&entries);
         assert_eq!(
             commands[5..],
             [
                 (MenuCommand::OpenSettingsGui, true),
                 (MenuCommand::CheckUpdate, true),
+                (MenuCommand::RegisterSelection, true),
                 (MenuCommand::OpenSettings, true),
                 (MenuCommand::OpenSettingsFolder, true),
                 (MenuCommand::OpenUserDictFolder, true),
@@ -1014,11 +1036,11 @@ mod tests {
             ]
         );
         assert!(matches!(
-            entries.iter().rev().nth(6),
+            entries.iter().rev().nth(7),
             Some(MenuEntry::Command { label, .. }) if label == "設定…"
         ));
         assert!(matches!(
-            entries.iter().rev().nth(5),
+            entries.iter().rev().nth(6),
             Some(MenuEntry::Command { label, .. }) if label == "更新を確認…"
         ));
         assert!(matches!(

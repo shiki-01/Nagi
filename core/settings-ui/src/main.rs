@@ -151,6 +151,10 @@ fn run_web(args: &Args) -> Result<(), String> {
     app.set_diag_service(std::sync::Arc::new(
         nagi_settings_ui::diag::service::ArgsDiagService::new(args.clone()),
     ));
+    app.set_data_installer(nagi_settings_ui::data::DataInstaller::new(
+        spec.exe.clone(),
+        spec.data_dir.clone(),
+    ));
     app.set_start_fragment(args.start_fragment());
     let url = app.page_url();
     if let Some(path) = &args.url_file {

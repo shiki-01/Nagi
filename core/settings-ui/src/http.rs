@@ -142,9 +142,11 @@ pub struct App<B: SettingsBackend> {
     pub lifecycle: Lifecycle,
     config_path: Option<PathBuf>,
     /// ブラウザで開く URL に付ける断片（`update` / `update-check`。`--section update [--auto-check]`）
-    start_fragment: Option<&'static str>,
+    start_fragment: Option<String>,
     /// 動作確認（診断）の実行
     diag: DiagRunner,
+    /// 辞書・モデルの配置状況と取得（設定されたときだけ）
+    data: Option<crate::data::DataInstaller>,
 }
 
 #[derive(Deserialize)]
@@ -190,7 +192,13 @@ impl<B: SettingsBackend> App<B> {
             config_path: None,
             start_fragment: None,
             diag: DiagRunner::new(Arc::new(ArgsDiagService::new(Args::default()))),
+            data: None,
         }
+    }
+
+    /// 辞書・モデルの取得（`imserver --install-data`）を頼む相手を設定する
+    pub fn set_data_installer(&mut self, installer: crate::data::DataInstaller) {
+        self.data = Some(installer);
     }
 
     /// 動作確認（診断）の実行・保存を頼む相手を差し替える。実行環境では起動引数つきの
@@ -200,7 +208,7 @@ impl<B: SettingsBackend> App<B> {
     }
 
     /// 開いたときの動作の断片（`update` = 更新セクションへスクロール、`update-check` = さらに確認を自動実行）
-    pub fn set_start_fragment(&mut self, fragment: Option<&'static str>) {
+    pub fn set_start_fragment(&mut self, fragment: Option<String>) {
         self.start_fragment = fragment;
     }
 
@@ -208,6 +216,7 @@ impl<B: SettingsBackend> App<B> {
     pub fn page_url(&self) -> String {
         let fragment = self
             .start_fragment
+            .as_ref()
             .map(|f| format!("#{f}"))
             .unwrap_or_default();
         format!("http://127.0.0.1:{}/?t={}{fragment}", self.port, self.token)
@@ -320,6 +329,13 @@ impl<B: SettingsBackend> App<B> {
             p if keymap::is_keymap_path(p) => keymap::handle(&mut self.backend, p, &req.body),
             p if userdict::is_userdict_path(p) => userdict::handle(&mut self.backend, p, &req.body),
             p if backup::is_backup_path(p) => backup::handle(&mut self.backend, p, &req.body),
+            "/api/data/status" => match &self.data {
+                Some(d) => {
+                    Response::json(200, &json!({"status": d.status(), "install": d.state()}))
+                }
+                None => Response::error(409, "データの取得を使えません"),
+            },
+            "/api/data/install" => self.api_data_install(&req.body),
             "/api/clear_learning" => match self.backend.clear_learning() {
                 Ok(()) => Response::json(200, &json!({"ok": true})),
                 Err(e) => backend_error(&e),
@@ -413,6 +429,23 @@ impl<B: SettingsBackend> App<B> {
             Ok(()) => Response::json(200, &json!({"ok": true})),
             Err(StartError::Busy) => Response::error(409, "確認の実行中です"),
             Err(StartError::Spawn) => Response::error(500, "確認を開始できません"),
+        }
+    }
+
+    fn api_data_install(&mut self, body: &[u8]) -> Response {
+        #[derive(Deserialize)]
+        struct Body {
+            model: String,
+        }
+        let Ok(parsed) = serde_json::from_slice::<Body>(body) else {
+            return Response::error(400, "リクエストの形式が正しくありません");
+        };
+        let Some(data) = &self.data else {
+            return Response::error(409, "データの取得を使えません");
+        };
+        match data.start(&parsed.model) {
+            Ok(()) => Response::json(200, &json!({"ok": true})),
+            Err(message) => Response::error(409, &message),
         }
     }
 
