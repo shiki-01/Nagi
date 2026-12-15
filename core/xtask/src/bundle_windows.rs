@@ -500,6 +500,7 @@ fn detect_extra_dlls(
     arch: Arch,
     main_dll: &Path,
     target_dir: &Path,
+    use_target_fallback: bool,
     env: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<Vec<ExtraDll>, String> {
     let sibling = |file: &str| main_dll.parent().map(|d| d.join(file));
@@ -508,14 +509,14 @@ fn detect_extra_dlls(
     let explicit_x86 = env(X86_DLL_ENV);
     let x86 = match explicit_x86.clone() {
         Some(p) => Some(p),
-        None => sibling(X86_DLL_FILE)
-            .into_iter()
-            .chain([default_artifact(
-                target_dir,
-                Some("i686-pc-windows-msvc"),
-                DLL_FILE,
-            )])
-            .find(|p| p.is_file()),
+        None => {
+            let target_x86 = use_target_fallback
+                .then(|| default_artifact(target_dir, Some("i686-pc-windows-msvc"), DLL_FILE));
+            sibling(X86_DLL_FILE)
+                .into_iter()
+                .chain(target_x86)
+                .find(|p| p.is_file())
+        }
     };
     if let Some(path) = x86 {
         out.push(ExtraDll {
@@ -557,10 +558,11 @@ pub fn run(opts: Options) -> Result<(), String> {
             opts.arch.as_str()
         ));
     }
+    let use_target_fallback = opts.dll.is_none();
     let dll = opts
         .dll
         .unwrap_or_else(|| default_artifact(&target_dir, triple, DLL_FILE));
-    let extra_dlls = detect_extra_dlls(opts.arch, &dll, &target_dir, &|k| {
+    let extra_dlls = detect_extra_dlls(opts.arch, &dll, &target_dir, use_target_fallback, &|k| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -858,14 +860,30 @@ mod tests {
         let none = |_: &str| None;
         // 何も無ければ従来どおり追加なし
         assert!(
-            detect_extra_dlls(Arch::X86_64, &main, &t.0, &none)
+            detect_extra_dlls(Arch::X86_64, &main, &t.0, true, &none)
                 .unwrap()
                 .is_empty()
+        );
+        // 明示 --dll 指定時（use_target_fallback=false）は target_dir 側の i686 を誤混入しない
+        let target_i686 = default_artifact(&t.0, Some("i686-pc-windows-msvc"), DLL_FILE);
+        fs::create_dir_all(target_i686.parent().unwrap()).unwrap();
+        fs::write(&target_i686, b"MZ").unwrap();
+        assert!(
+            detect_extra_dlls(Arch::X86_64, &main, &t.0, false, &none)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            detect_extra_dlls(Arch::X86_64, &main, &t.0, true, &none).unwrap(),
+            [ExtraDll {
+                name: X86_DLL_FILE,
+                path: target_i686,
+            }]
         );
         // 同階層の x86 を検出
         let sib = main.with_file_name(X86_DLL_FILE);
         fs::write(&sib, b"MZ").unwrap();
-        let got = detect_extra_dlls(Arch::X86_64, &main, &t.0, &none).unwrap();
+        let got = detect_extra_dlls(Arch::X86_64, &main, &t.0, false, &none).unwrap();
         assert_eq!(
             got,
             [ExtraDll {
@@ -879,7 +897,7 @@ mod tests {
             X64_COMPAT_DLL_ENV => Some(PathBuf::from("/e/hybrid.dll")),
             _ => None,
         };
-        let got = detect_extra_dlls(Arch::Aarch64, &main, &t.0, &env).unwrap();
+        let got = detect_extra_dlls(Arch::Aarch64, &main, &t.0, false, &env).unwrap();
         assert_eq!(
             got,
             [
@@ -894,7 +912,7 @@ mod tests {
             ]
         );
         // x64 の zip に ARM64X は入れられない
-        assert!(detect_extra_dlls(Arch::X86_64, &main, &t.0, &env).is_err());
+        assert!(detect_extra_dlls(Arch::X86_64, &main, &t.0, false, &env).is_err());
     }
 
     #[test]

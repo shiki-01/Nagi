@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Nagi（日本語入力）をアンインストールする。
 
@@ -138,13 +138,12 @@ function Uninstall-Privileged {
     # 動作中の imserver（`.old` も含む）を先に止める。使用中のままだと exe を消せず、再起動まで残る
     Get-InstalledSettingsGui $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
     Get-InstalledEngines $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
-    # 64bit 側の登録は CLSID に 1 つだけで、ARM64X 版（あれば）も通常版も同じキーを消す。存在するものを順に解除する
+    # 64bit 側の登録は CLSID に 1 つだけで、ARM64X 版（あれば）も通常版も同じキーを消す。先頭 1 本だけ解除すれば十分
     $primaries = @($DllName, $Arm64xDllName) | ForEach-Object { Join-Path $InstallDir $_ } | Where-Object { Test-Path -LiteralPath $_ }
     if (@($primaries).Count -eq 0) {
         Say "DLL が見つかりません（登録解除を飛ばします）: $dll"
-    }
-    foreach ($primary in $primaries) {
-        Unregister-Dll (Get-Regsvr32) $primary '64bit'
+    } else {
+        Unregister-Dll (Get-Regsvr32) ($primaries | Select-Object -First 1) '64bit'
     }
     # 32bit（WoW64）側の登録
     $x86 = Join-Path $InstallDir $X86DllName

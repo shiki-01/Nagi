@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use windows::Win32::Foundation::{E_FAIL, ERROR_SUCCESS};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -211,12 +211,23 @@ pub fn register() -> Result<()> {
     register_tsf(&dll_path)
 }
 
+/// すでに削除済みの項目に対して TSF / レジストリが返すエラーか（64bit 解除後の 32bit 解除等で冪等に無視する）
+fn is_not_found_error(err: &windows::core::Error) -> bool {
+    let code = err.code();
+    // TF_E_NOOBJECT = 0x80040500
+    code == E_INVALIDARG
+        || code == ERROR_FILE_NOT_FOUND.to_hresult()
+        || code.0 == 0x8004_0500u32 as i32
+}
+
 /// 登録を解除する。途中で失敗しても残りを続ける（最初のエラーを返す）
 pub fn unregister() -> Result<()> {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let mut first_error: Option<windows::core::Error> = None;
     let mut keep = |r: Result<()>| {
-        if let Err(e) = r {
+        if let Err(e) = r
+            && !is_not_found_error(&e)
+        {
             first_error.get_or_insert(e);
         }
     };
@@ -264,7 +275,7 @@ pub fn unregister() -> Result<()> {
     }
     let key_w = wide(&clsid_key());
     let status = unsafe { RegDeleteTreeW(HKEY_CLASSES_ROOT, PCWSTR(key_w.as_ptr())) };
-    if status != ERROR_SUCCESS {
+    if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
         keep(status.ok());
     }
     first_error.map_or(Ok(()), Err)
