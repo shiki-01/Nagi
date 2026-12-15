@@ -15,11 +15,16 @@ internal data class InstalledModel(val name: String, val file: File, val sizeByt
 internal object ModelStore {
     fun modelsDir(ctx: Context): File = File(DataInstaller.dataDir(ctx), "models")
 
-    /** 完成している `.gguf`（`.partial` は含まない）を名前順に返す */
-    fun list(ctx: Context): List<InstalledModel> {
+    /** 完成している変換モデルの `.gguf`（`.partial` とスタイル変換モデルは含まない）を名前順に返す */
+    fun list(ctx: Context): List<InstalledModel> = listGguf(ctx) { !StyleModelCatalog.isStyleModel(it) }
+
+    /** 完成しているスタイル変換モデルの `.gguf`（[StyleModelCatalog.CATALOG] の名前）を名前順に返す */
+    fun listStyle(ctx: Context): List<InstalledModel> = listGguf(ctx) { StyleModelCatalog.isStyleModel(it) }
+
+    private fun listGguf(ctx: Context, accept: (String) -> Boolean): List<InstalledModel> {
         val files = modelsDir(ctx).listFiles() ?: return emptyList()
         return files
-            .filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }
+            .filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) && accept(it.name) }
             .sortedBy { it.name }
             .map { InstalledModel(it.name, it, it.length()) }
     }

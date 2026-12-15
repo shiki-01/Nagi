@@ -125,6 +125,8 @@ struct ContentView: View {
                 }
                 .navigationTitle("ホーム")
                 .onAppear { updateDataStatus() }
+                // アプリ内ダウンロードの完了を受けて、取り込み側の一覧（Picker 等）を読み直す（進捗では再描画しない）
+                .onReceive(ModelDownloader.shared.$installedCount) { _ in updateDataStatus() }
                 .fileImporter(
                     isPresented: $showingDocumentPicker,
                     // .gguf は未登録の拡張子なので、動的型に加えて .data も許可し、拡張子は importModel で検査する

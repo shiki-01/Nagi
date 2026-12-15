@@ -73,3 +73,49 @@ class ModelRecommendationTest {
         assertEquals(ModelRecommendation.DEFAULT_MODEL_FILE, ModelRecommendation.CATALOG[0].fileName)
     }
 }
+
+class ModelCatalogLinksTest {
+    private val all = ModelRecommendation.CATALOG + StyleModelCatalog.CATALOG
+
+    @Test
+    fun everyEntryIsPinnedAndWellFormed() {
+        for (m in all) {
+            assertTrue(m.id, m.url.startsWith("https://huggingface.co/"))
+            assertTrue(m.id, m.pageUrl.startsWith("https://huggingface.co/"))
+            assertTrue(m.id, m.sha256.matches(Regex("[0-9a-f]{64}")))
+            assertTrue(m.id, ModelStore.isValidModelName(m.fileName))
+            assertTrue(m.id, m.sizeBytes > 0)
+        }
+        assertEquals(all.size, all.map { it.fileName }.toSet().size)
+    }
+
+    @Test
+    fun pageUrlsMatchDistribution() {
+        val pages = (ModelRecommendation.CATALOG + StyleModelCatalog.CATALOG).associate { it.id to it.pageUrl }
+        assertEquals("https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf", pages["small"])
+        assertEquals("https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf", pages["xsmall"])
+        assertEquals("https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF", pages["qwen2.5-1.5b"])
+        assertEquals("https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF", pages["qwen2.5-0.5b"])
+    }
+
+    @Test
+    fun styleSha256AndUrlsMatchCore() {
+        val s = StyleModelCatalog.CATALOG
+        assertEquals("6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e", s[0].sha256)
+        assertEquals("74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db", s[1].sha256)
+        assertEquals(
+            "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            s[0].url,
+        )
+        assertEquals(
+            "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            s[1].url,
+        )
+    }
+
+    @Test
+    fun styleModelsAreNotConversionModels() {
+        for (s in StyleModelCatalog.CATALOG) assertTrue(StyleModelCatalog.isStyleModel(s.fileName))
+        for (m in ModelRecommendation.CATALOG) assertFalse(StyleModelCatalog.isStyleModel(m.fileName))
+    }
+}

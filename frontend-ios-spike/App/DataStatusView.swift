@@ -92,6 +92,7 @@ struct NagiDataStatusSections: View {
 
     /// メモリ状況（計測）は開発者モードがオンのときだけ出す
     @ObservedObject private var developer = NagiDeveloperMode.shared
+    @ObservedObject private var downloader = ModelDownloader.shared
     @State private var snapshot = NagiDataSnapshot.load()
     @State private var stats = MemoryProbe.getStats()
     @State private var budgetMB = MemoryProbe.processBudgetMB()
@@ -106,6 +107,7 @@ struct NagiDataStatusSections: View {
         }
         .onAppear { reload() }
         .onChange(of: reloadToken) { _ in reload() }
+        .onChange(of: downloader.installedCount) { _ in reload() }
     }
 
     // MARK: - セクション
@@ -167,6 +169,9 @@ struct NagiDataStatusSections: View {
                     }
                 }
             }
+            ForEach(NagiModelCatalog.items(of: .conversion)) { item in
+                NagiModelDownloadRow(item: item, installed: snapshot.modelFiles.contains { $0.name == item.fileName })
+            }
         }
     }
 
@@ -174,7 +179,7 @@ struct NagiDataStatusSections: View {
         Section("スタイル変換モデル（任意）") {
             if snapshot.styleModelFiles.isEmpty {
                 statusRow("状態", "なし")
-                Text("スタイル変換（Qwen2.5-1.5B-Instruct / 0.5B などの指示追従 GGUF）を使う場合は、下の「取り込み」から「スタイルモデルをインポート」で追加してください。未配置でも通常の変換動作には影響しません。")
+                Text("スタイル変換（Qwen2.5-1.5B-Instruct / 0.5B などの指示追従 GGUF）を使う場合は、下の「ダウンロード」、または「取り込み」の「スタイルモデルをインポート」で追加してください。未配置でも通常の変換動作には影響しません。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
@@ -202,6 +207,9 @@ struct NagiDataStatusSections: View {
                             .foregroundColor(.orange)
                     }
                 }
+            }
+            ForEach(NagiModelCatalog.items(of: .style)) { item in
+                NagiModelDownloadRow(item: item, installed: snapshot.styleModelFiles.contains { $0.name == item.fileName })
             }
         }
     }
@@ -293,5 +301,57 @@ struct NagiDataStatusSections: View {
         snapshot = NagiDataSnapshot.load()
         stats = MemoryProbe.getStats()
         budgetMB = MemoryProbe.processBudgetMB()
+    }
+}
+
+/// カタログのモデル 1 件の行: 取得済みの表示・ダウンロード（進捗とキャンセル）・配布ページへのリンク
+struct NagiModelDownloadRow: View {
+    let item: NagiModelItem
+    /// すでに配置済み（再取得もできる）
+    let installed: Bool
+
+    @ObservedObject private var downloader = ModelDownloader.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(item.displayName).font(.callout)
+                Spacer()
+                if installed {
+                    Text("取得済み").font(.caption).foregroundColor(.green)
+                }
+            }
+            Text("\(item.sizeLabel) / \(item.license)")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            switch downloader.state(of: item) {
+            case .downloading(let fraction):
+                if let fraction {
+                    ProgressView(value: fraction)
+                    Text("ダウンロード中 \(Int(fraction * 100))%")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ProgressView()
+                }
+                Button("キャンセル", role: .destructive) { downloader.cancel(item) }
+                    .buttonStyle(.borderless)
+            case .verifying:
+                HStack {
+                    ProgressView()
+                    Text("SHA-256 を検証しています").font(.caption)
+                }
+            case .idle, .failed:
+                Button(installed ? "再ダウンロード" : "ダウンロード") {
+                    Task { await downloader.download(item) }
+                }
+                .buttonStyle(.borderless)
+                if case .failed(let message) = downloader.state(of: item) {
+                    Text(message).font(.caption).foregroundColor(.red)
+                }
+            }
+            Link("配布ページを開く", destination: item.pageURL)
+                .font(.caption)
+        }
     }
 }

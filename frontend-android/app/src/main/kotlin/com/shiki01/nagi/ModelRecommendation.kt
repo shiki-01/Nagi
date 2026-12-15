@@ -9,6 +9,8 @@ internal data class ModelSource(
     val label: String,
     val fileName: String,
     val url: String,
+    /** 配布元のページ（ブラウザで開く） */
+    val pageUrl: String,
     val sizeBytes: Long,
     val sha256: String,
 )
@@ -37,6 +39,7 @@ internal object ModelRecommendation {
             fileName = "zenz-v3.1-small-Q5_K_M.gguf",
             url = "https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf/resolve/" +
                 "ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf",
+            pageUrl = "https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf",
             sizeBytes = 73_871_968L,
             sha256 = "4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c",
         ),
@@ -46,6 +49,7 @@ internal object ModelRecommendation {
             fileName = "zenz-v3.1-xsmall-Q5_K_M.gguf",
             url = "https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf/resolve/" +
                 "5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf",
+            pageUrl = "https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf",
             sizeBytes = 20_970_304L,
             sha256 = "189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5",
         ),

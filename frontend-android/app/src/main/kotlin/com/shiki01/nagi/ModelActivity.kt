@@ -25,6 +25,7 @@ class ModelActivity : Activity() {
     private lateinit var llmBox: LinearLayout
     private lateinit var listBox: LinearLayout
     private lateinit var catalogBox: LinearLayout
+    private lateinit var styleBox: LinearLayout
     private lateinit var progress: UiProgress
     private lateinit var importButton: UiButton
 
@@ -69,6 +70,18 @@ class ModelActivity : Activity() {
         catalogBox = LinearLayout(this)
         catalogBox.orientation = LinearLayout.VERTICAL
         root.addView(catalogBox)
+
+        root.addView(sectionHeader("スタイル変換モデル（任意）"))
+        root.addView(
+            body(
+                "文体の変換（丁寧語・要約など）に使う Qwen2.5 のモデルです。無くても通常の変換には影響しません。" +
+                    "大きいため Wi-Fi でのダウンロードを推奨します。",
+                secondary = true,
+            ),
+        )
+        styleBox = LinearLayout(this)
+        styleBox.orientation = LinearLayout.VERTICAL
+        root.addView(styleBox)
 
         importButton = tonalButton("ファイルから追加（.gguf）") { pickFile() }
         root.addSection(
@@ -228,6 +241,29 @@ class ModelActivity : Activity() {
                     if (have) badge("取得済み", Tone.NEUTRAL) else null,
                     null,
                     b,
+                    tonalButton("配布ページ") { openPage(src.pageUrl) },
+                ),
+            )
+        }
+
+        // スタイル変換モデル（変換モデルの一覧・選択・使用中判定には含めない）
+        styleBox.removeAllViews()
+        val styleInstalled = ModelStore.listStyle(this)
+        for (src in StyleModelCatalog.CATALOG) {
+            val have = styleInstalled.firstOrNull { it.name == src.fileName }
+            val dl = if (have != null) tonalButton("再取得") { startDownload(src) } else filledButton("ダウンロード") { startDownload(src) }
+            dl.isEnabled = !busy
+            val buttons = ArrayList<View>()
+            buttons.add(dl)
+            buttons.add(tonalButton("配布ページ") { openPage(src.pageUrl) })
+            if (have != null) buttons.add(destructiveButton("削除") { confirmDeleteStyle(have) })
+            styleBox.addView(
+                modelCard(
+                    src.label,
+                    "${src.fileName} / 約 ${DataDownloader.formatBytes(src.sizeBytes)}",
+                    if (have != null) badge("取得済み", Tone.NEUTRAL) else null,
+                    null,
+                    *buttons.toTypedArray(),
                 ),
             )
         }
@@ -273,6 +309,27 @@ class ModelActivity : Activity() {
             "削除",
             destructive = true,
         ) { deleteModel(m) }
+    }
+
+    private fun openPage(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: android.content.ActivityNotFoundException) {
+            toast("ブラウザが見つかりません")
+        }
+    }
+
+    private fun confirmDeleteStyle(m: InstalledModel) {
+        confirmDialog(
+            "スタイル変換モデルを削除",
+            "${m.name}（${DataDownloader.formatBytes(m.sizeBytes)}）を削除します。",
+            "削除",
+            destructive = true,
+        ) {
+            ModelStore.delete(this, m.name)
+            toast("削除しました")
+            renderAll()
+        }
     }
 
     private fun deleteModel(m: InstalledModel) {
@@ -321,7 +378,7 @@ class ModelActivity : Activity() {
         busy = true
         val t = DataDownloader.Token()
         token = t
-        progress.begin("${ModelRecommendation.label(src.fileName)} をダウンロード中…", true)
+        progress.begin("${src.label} をダウンロード中…", true)
         renderAll()
         val dest = File(dir, src.fileName)
         Thread {
@@ -387,6 +444,10 @@ class ModelActivity : Activity() {
         when {
             cancelled -> toast("キャンセルしました")
             error != null -> toast("失敗しました: $error")
+            dest != null && StyleModelCatalog.isStyleModel(dest.name) -> {
+                // スタイル変換モデルは変換モデルの選択・エンジンの再起動に影響しない
+                toast("スタイル変換モデルを追加しました")
+            }
             dest != null -> {
                 val installed = ModelStore.list(this).firstOrNull { it.file.absolutePath == dest.absolutePath }
                 if (installed != null && ModelStore.effective(this, configuredModel) == null) {

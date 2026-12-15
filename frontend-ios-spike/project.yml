@@ -190,6 +190,8 @@ targets:
       - path: Shared/AppGroupResolver.swift
       - path: Shared/DataPaths.swift
       - path: Shared/ModelRecommendation.swift
+      # ダウンロード対象モデルの一覧（純粋なデータ）
+      - path: Shared/ModelCatalog.swift
       - path: Shared/LayoutGeometry.swift
       # 任意データ（英語の語彙・原語）の取得元の解釈。コアに依存しない
       - path: Shared/OptionalData.swift
