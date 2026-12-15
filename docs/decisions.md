@@ -2736,3 +2736,43 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 
 - **`cargo xtask fetch-style-model [--preset standard|light]`**: `core/datafetch/src/model.rs` に `StyleModelPreset`（`Standard`: `qwen2.5-1.5b-instruct-q4_k_m.gguf`、`Light`: `qwen2.5-0.5b-instruct-q4_k_m.gguf`。いずれも公式 Qwen・Apache-2.0）と `fetch_style_model`（SHA-256 検証・一致時スキップ）を追加し、`xtask` から `data/models/` へ 1 コマンドで取得できるようにした。
 - **Phase 6 GPU オフロード設定（`gpu_layers`）**: `[conversion] gpu_layers`（既定 0、範囲 0〜999、詳細設定 `Desktop`）と `[style] gpu_layers`（既定 0、範囲 0〜999）を `core/config` に追加し、`core/server/src/setup.rs`（`LlamaOptions.gpu_layers`）および `core/infer/src/style.rs`（`LlamaStyleBackend` の `with_n_gpu_layers`、`ConfiguredStyleBackend::update` での変更時再作成）へ接続した（Metal / CUDA / Vulkan 対応ビルドで 99 等を指定すれば全層オフロード可能。プロトコル変更なし）。
+
+### H-157. コア Phase 6 最適化・Phase 4 プロンプト調整・英語自動判定 段階 2/3＋学習補正＋アプリ別上書き（2026-12-15、実装済み `660cdd6`・`cd7762d`・`8712214`・`1301dde`）
+
+- **Phase 6 推論中断（abort）**: `core/infer` に `CancelFlag` / `InferError::Cancelled`、`core/engine` に `CancelToken` / `ConversionBackend::cancel_pending` / `StyleRequest::cancel`（`StyleRun::drop` で自動中断）を導入。`Cancel` / `Reset` / `FocusOut` / 新規変換開始 / スタイル上書き時に実行中推論をチャンク prefill（`PREFILL_CHUNK = 128`）およびトークン生成ループ各ステップで即時打ち切り（`llama-cpp-2 0.1.157` は C abort callback を公開しないため安全なステップ検査方式）。
+- **Phase 6 KV 接頭辞再利用＆投機的デコーディング**: `LlamaModel` に直前プロンプトの `cached_prompt` 再利用（一致接頭辞以降の KV のみ削除して差分 prefill）と `ConvertRequest::draft_surface` による一括検証デコード（辞書 1-best をドラフトとして渡し、数学的に貪欲デコードと完全一致を保証）を実装。設定 `[conversion] speculative_decoding = true`（既定 ON）で切替可能。実モデル `zenz-v3.1-small` で貪欲一致テスト通過。
+- **Phase 4 スタイル変換プロンプト調整**: `config/default.toml` の既定アクション例と `core/infer/src/style.rs` の `clean_output(raw, source)` を調整し、不要な前置き・引用符を安全に整形。
+- **英語自動判定 段階 2/3・アプリ別上書き・学習補正**: `[input.auto_english]` の `standard`（段階 2: High 時に先頭候補へ ASCII 昇格）・`aggressive`（段階 3: Composing 中に ASCII プレビュー提示、ヒステリシス付き、F6 / `CycleForm` / `ToKatakana` / `ToHankakuKana` で日本語復帰・再突入抑止）、`[input.auto_english.app_overrides]`（`app_id` 別モード上書き）、`AutoEnglishStore`（`auto_english.tsv`、`FlushLock` 保護、`secure_input` / `disabled_apps` / `learning.enabled = false` 時は読書き抑止）を実装。既定 `conservative` の挙動は不変。
+
+### H-158. macOS フロント残り一式（バックアップ UI・拡張入力モード・`retro_review`・更新確認導線・ルビ風読み表示・a11y、2026-12-15、実装済み `f7e3c98`・`1e5ccef`、CI・実機確認待ち）
+
+- **バックアップ UI**: `EngineSupervisor.swift` に `previewBackup` / `applyBackup` / `restoreBackup` RPC ラッパーを追加し、`BackupSettingsState` + `BackupSettingsView`（第 5 タブ「バックアップ」）と XCTest を追加。
+- **`extended_input_modes` 対応**: `initialize` で `extended_input_modes = true` を宣言し、カタカナ・半角カナ・全角英数を含む 6 入力モードのサブメニューと状態同期を実装（`InputModeMapping` + XCTest）。
+- **`retro_review` 表示・置換・a11y**: 確定後の見直し候補を `RetroReviewPanel`（VoiceOver ラベル付き）で表示し、クリックで `accept_retro_review` 経由の置換を実行（`RetroReviewState` + XCTest）。
+- **更新手動確認導線（H-100）＆ルビ風読み表示**: 設定画面一般タブからも手動更新確認・結果表示（`UpdateCheckStatus`）が可能に。`input.show_reading` の読み表示を文節対照のルビ風へ整形（`ReadingHint.ruby` + XCTest）。
+
+### H-159. Windows フロント・設定 UI 残り一式（曖昧入力 UI・辞書/モデル/スタイルモデル DL・選択範囲単語登録・再変換学習・32bit `key_id`、2026-12-15、実装済み `87fc4f2`・`b459474`・`e6149c4`、CI・実機確認待ち）
+
+- **曖昧入力専用ページ（`core/settings-ui/assets/fuzzy.js`）**: 曖昧入力強度・`retro_review`・抑制語への導線を専用ページ化。
+- **辞書・変換モデル・スタイルモデルのアプリ内 DL 導線（`core/settings-ui/src/data.rs`・`assets/data.js`）**: 配置状況確認とバックグラウンド取得（`imserver --install-data` および `imserver --install-style-model`、`Drop` で子プロセス自動終了・二重起動抑止・HTTP 400/409 分離）。
+- **選択範囲からの単語登録**: TSF 右クリックメニューから `--register-word` 付きで設定画面を開き、既存ウィンドウ起動中でも `WM_COPYDATA`（`core/settings-ui/src/forward.rs`）で `#register=<word>` を転送して登録フォームへ初期入力。
+- **再変換候補選択の学習＆32bit 監査**: 再変換で候補を選んだ際に `reconvert` → `select_candidate` → `Commit` をエンジン経由で通して学習を記録（失敗時は `SessionStore` の tracked preedit を明示クリア）。32bit（`i686`）向けに `key_id` の `lParam` 符号拡張を修正。
+
+### H-160. Android フロント残り一式（`set_layout_geometry`・グライド入力 G3・スタイル変換インジケータ・`data_assets` 自動生成、2026-12-15、実装済み `3b087f9`・`3fddb94`、CI・実機確認待ち）
+
+- **`set_layout_geometry` 送信（`LayoutGeometryBuilder.kt`）**: キー矩形と任意フリック割り当て（`flick:<dir>:<letter>`、iOS と同一規約）を送信・重複送信抑止・コア再起動時再送（JUnit テスト追加）。
+- **グライド入力 G3（`GlideTracker.kt`・`GlideTrailView.kt`）**: QWERTY 20 キー以上・`input.glide = true` 時に指軌跡の描画（`WRAP_CONTENT` を崩さない `onMeasure` 実装）と `glide_input` 送信、`CandSource.GLIDE` 追加、フリック/長押し競合整理、Android 設定への `input.glide` 露出（JUnit テスト追加）。
+- **`data_assets` 自動生成**: `.github/workflows/android-apk.yml` + `frontend-android/scripts/add-data-assets.sh` で辞書 SHA-256 / ed25519 署名を `latest.json` の `data_assets` 配列へ自動組み込み。
+
+### H-161. iOS フロント残り一式（速打ち音/触覚・`retro_review`・`exp.reconvert`・スタイルモデル導線・詳細設定・括弧自動閉じ・アーカイブ検査）と `/privacy` 確定（2026-12-15、実装済み `aa8ee79`・`ec529f0`・`1e5ccef`、CI・TestFlight 確認待ち）
+
+- **速打ち時のクリック音・触覚改善**: `FeedbackThrottle.swift` と `KeyboardFeedback.swift` を改善し、フルアクセス OFF 互換触覚（H-91）を維持しつつ速打ち時の取りこぼしを低減。
+- **`retro_review`・`exp.reconvert`・括弧自動閉じ**: `RetroReviewOffer.swift`（末尾一致安全確認＋`×` 却下＋期限同期）、`ReconvertGuard.swift`（`exp.reconvert` 既定 OFF、`selectedText` からの再変換チップ＋`startConvert`）、`BracketPairs.swift`（`autoCloseBrackets` 既定 OFF、12 キー/QWERTY 共通で開き括弧補完＋カーソル 1 文字戻し）と各 XCTest を追加。
+- **詳細設定 4 項目＆スタイルモデル導線**: `privacy.secure_field_off`（既定 ON）、任意アクセント色（`AccentColorMath.swift` + `ColorPicker` / HEX）、診断ログ上限サイズ（`DiagLogLimit.swift`）、キーボード並べ替え（`LayoutSwitchOrder.swift`）、ホストアプリでのスタイル GGUF モデル状態確認・取り込み導線を追加。
+- **アクセシビリティ＆リリース準備**: 新規チップ・バナーへ VoiceOver ラベルを補完し、`.github/workflows/ios-testflight.yml` にアーカイブ内の `.app`/`.appex` 両 `PrivacyInfo.xcprivacy` 存在チェックと `nm` による `rustls`/`ring` 非混入チェックを追加。`/privacy` の `【要確認】` 6 箇所（施行日 `2026年12月15日`・提供者 `shiki-01`・Cloudflare Pages アクセスログ・年齢区分 `4+`）を確定・デプロイ済み（`aa8ee79`）。
+
+### H-162. スタイル変換進行通知（`style_pending`/`style_done`）全フロント配線・`imserver --install-style-model`・次語予測 LLM 版（2026-12-15、実装済み `41ecce4`・`e6149c4`・`030e7ec`・`9ee0eba`）
+
+- **`style_pending` / `style_done` 通知（プロトコル無変更）**: `core/server` がスタイル変換の開始・完了/キャンセル時に既存の `notify`（`code: "style_pending"` / `"style_done"`）を送出し、macOS（ステータス小パネル）・Windows（トースト）・iOS（候補バーバナー）・Android（候補バー「スタイル変換中…」＋取消ボタン）の 4 フロントすべてへ配線。
+- **`imserver --install-style-model [--preset standard|light]`**: `core/server/src/install_data.rs` にスタイルモデル取得モードを追加し、Windows 設定 UI から直接 `Qwen2.5-1.5B` / `0.5B` を取得できるようにした。
+- **次語予測 LLM 版（`predict.next_word_llm`、既定 `false`）**: 既存バイグラム次語予測を補完する任意の LLM 次語候補生成（`ConversionModel::predict_next_words`、最大 8 トークン、重複除去、`secure_input` / `disabled_apps` 時は抑止）を実装。

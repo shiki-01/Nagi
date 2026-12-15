@@ -74,7 +74,7 @@ iOS のキーボードの配置とキーの動作を、データ（JSON）で定
 （決定は `docs/decisions.md` H-65・H-66）。**実装は段階的**: schema 2 の項目・検証・解決関数（Swift `Shared/KeyLookResolver.swift` と
 web `look-resolve.ts`。共有テストベクタ `config/keyboard/test-looks/`）に加え、iOS の描画への反映（フェーズ 2: 全体 / 行 / 役割 / キーの `look`、
 `metrics`、`background` の色）と状態トリガー（フェーズ 3: `states` / `rules` / `holdMs` / `animationMs`、`label` / `icon` の上書き）まで実装済み。
-背景画像（フェーズ 4: `assets`・`fillImage` / `fillImageFit` / `fillImageOpacity`、キーごとと `background`）も実装済み。サイトの編集 GUI（フェーズ 5）は未実装。
+背景画像（フェーズ 4: `assets`・`fillImage` / `fillImageFit` / `fillImageOpacity`、キーごとと `background`）およびサイトの編集 GUI（フェーズ 5: `web/` の `LookInspector` / `RulesEditor` / `ImageAssets` / `PreviewStateBar`）まで実装済み。
 状態は `pressed` / `released` / `longPress` / `flicking`（キーごと）と `spaceDrag` / `shift` / `capsLock` / `composing`（全体）。
 `longPress` に入るのは、ポップアップが出る瞬間（`longPress` を持つキー）と ⌫ の連打が始まる瞬間だけ。`spaceDrag` に入るのは
 設定 `touch.space_swipe` が ON で、スペースに `longPress` が無いときだけ。`states` / `rules` の `icon`（`iconify:`）は取り込み時に解決して保存する。

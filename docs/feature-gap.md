@@ -2,7 +2,7 @@
 
 作成: 2026-11-21（コードは変更せず、現状の読み取りのみで作成）。
 
-**更新: 2026-12-15（H-155・H-154・H-153・H-152・H-151・H-150・0.1.30 / H-148・H-146 と最新リリース状態を反映）**: **H-155（`a59cab3`、`docs/style-model-eval.md`）で Phase 4 スタイル変換用 GGUF モデルを選定・実測完了（デスクトップ標準推奨 `Qwen2.5-1.5B-Instruct` / 軽量推奨 `Qwen2.5-0.5B-Instruct`、Apache-2.0）**。**H-154（`d9f7f19`）で iOS Discord 対策の未確定文字列食い違い検出破棄（`HostDivergence.evaluate`）と `DiagLog` 強化を実装済み（`ios-test`・TestFlight ビルド 86〈`36482be`, `llama=true`〉通過、実機確認待ち）**。**H-153（`3fbee1f`・`8112e48`）で QWERTY 上段上フリック数字誤爆の誤字訂正（日本語 `fuzzy` 候補・英字 `5he`→`the` 等・iOS/Android `EnglishWord.current`）を実装した（`ios-test`・`android-check`・TestFlight ビルド 86 通過、実機確認待ち）**。**H-151（`954626f`）でモバイル（`partial_suggestions`）候補の段階的拡充（読み全体 12→30 件、`convert.suggest_max` 120→200 件、接頭辞長別上限 30/10/8/6 への拡大と各接頭辞での前方一致予測混合）・Converting / Composing 末尾の 5 表記保証（半角カタカナ追加）・次語候補破棄の `×` ボタン（`TouchAction::Cancel` 拡張 + iOS/Android UI）を実装した（`ios-test`・`android-check`・TestFlight ビルド 86 通過、実機確認待ち）**。**H-152（`30cf061`）で macOS 設定画面 第 2 波（キー割当編集 UI・ユーザー辞書管理 UI・学習/抑制語管理 UI、`TabView` 4 タブ化とバックアップ RPC ラッパー）を実装済み（`ios-test`・TestFlight ビルド 86〈`36482be`, `llama=true`〉通過、実機確認待ち）**。**H-150 でコア未完了 5 項目（Mozc `segmenter.def` 取り込み・D-5 排他ロック完全化・`Action::ToggleSecret` 手動シークレットモード・`nagi-eval --beam`・Phase 4 `StyleAction` / `profile.persona` 注入のコア基盤）を実装した**（スタイル変換の実モデル配布導線とフロント側進行中インジケータは残る）。**Windows 0.1.30（H-148）は 2026-12-14 に `windows-promote.yml` で公開版に昇格済み、Android `android-v0.1.7` も 2026-12-14 に `157f812` でタグ push・GitHub Release 公開済み**（0.1.30 新機能・`android-v0.1.7` は要実機確認）。**H-146（`85cb557` で `main` に取り込み）で iOS / Android の英字予測・スペル訂正・自動修正とデスクトップの `literal_correction`（既定 OFF）を実装した（要実機確認）**。残り（曖昧入力の強度設定・振り返り UI、アクセシビリティ確認、macOS 設定画面のバックアップ UI、macOS / iOS の `retro_review`・`extended_input_modes` 対応、スタイル変換の実モデル配布導線・フロント側進行中インジケータ等）は未実装。
+**更新: 2026-12-15（H-157〜H-162・H-156・ビルド 87 実機確認・`/privacy` 確定・`web/` フェーズ 5 確認・更新サーバー稼働確認を反映）**: **H-157〜H-162 でコード着手可能な残作業を一括実装・統合済み（`f7e3c98`〜`9ee0eba`、CI・実機確認待ち）**。内訳: (1) コア Phase 6 推論中断（abort）・KV 接頭辞再利用＆投機的デコード（`conversion.speculative_decoding`）・GPU オフロード（`gpu_layers`、H-156）・スタイル変換プロンプト調整・英語自動判定 段階 2/3＋学習補正＋アプリ別上書き（H-157）、(2) スタイル変換進行通知（`style_pending`/`style_done`）の全 4 フロント配線・`imserver --install-style-model`・次語予測 LLM 版任意設定（`predict.next_word_llm` 既定 OFF、H-162）、(3) macOS バックアップ UI・`extended_input_modes`・`retro_review`・更新手動確認導線・ルビ風読み表示・a11y（H-158）、(4) Windows 曖昧入力専用ページ・辞書/モデル/スタイルモデルアプリ内 DL 導線・選択範囲単語登録（`WM_COPYDATA` 転送付き）・再変換候補選択の学習・32bit `key_id` 修正（H-159）、(5) Android `set_layout_geometry` 動的フリックマップ・グライド入力 G3・スタイル変換インジケータ・`data_assets` 自動生成（H-160）、(6) iOS 速打ち音/触覚改善・`retro_review`・`exp.reconvert`・スタイルモデル導線・詳細設定 4 項目・括弧自動閉じ・a11y・アーカイブ検査と `/privacy` 確定デプロイ（`aa8ee79`、H-161）。なお **TestFlight ビルド 87（H-151・H-153・H-154）は 2026-12-15 に実機確認完了（問題なし）**、**`nagi.shiki-01.com/updates/{windows,macos,android}/latest.json` は稼働中（HTTP 200）**、**`web/` のレイアウト編集 GUI フェーズ 5 も実装済み**を確認。残りは実機確認・外部手続き（SignPath / App Store 提出）・将来枠（Linux 対応・Phase 7・32bit/ARM64X 実配布・スクリーンリーダー実機検証等）。
 
 **2026-11-22（0.1.19〜0.1.29。0.1.26 で第 2 波を追加）**: **第 2 波のうち、キーコンフィグ編集 UI（§4.6）と、辞書・学習の管理 UI（ユーザー辞書の一覧・登録・編集・削除・書き出し・取り込み、学習の統計、抑制語）を Windows の設定画面（Web UI）に実装した**（0.1.26。キー割当は 0.1.29 までに操作を作り直した。決定は `docs/decisions.md` H-137・H-138）。印は「**実装済み（H-137）**」「**実装済み（H-138）**」。**既定のキーとプリセットの割当は 0.1.19（H-120）から変わっていない**（`core/engine/src/keymap.rs`・`config/default.toml` は 0.1.19 以降の差分なしを確認）ので、§4.1・§4.4・§4.5 の表は現状どおり。
 
@@ -23,12 +23,12 @@
 | 2 | **実装済み（H-120）** 全角スペースの入力（`input.space_width` = half / full / follow_mode。Shift+Space は反対の幅） | 高 | S | 現状、未入力の Space は素通し（半角のみ）。コア・設定に全角スペースの記述は無い（`core/engine`・`core/config` を検索して該当なし）。日本語文書では頻出 | 良い。Direct 文脈で `InsertText("　")` を返すだけ。設定 `input.space_width` を足す |
 | 3 | **実装済み（H-120）** キーマップのプリセット（`standard` / `function_keys` / `ctrl_letters` / `henkan_keys`）と、無変換・カタカナキーの割当 | 高 | M | `keymap.preset` は設定に存在するが**値は読まれておらず**（`core/config/src/lib.rs` の `KeymapSection`、エンジンは `KeyMap::default_preset()` 固定）、設計書 §4.9 の「プリセットを同梱」は未実装。無変換キーは Windows で `Muhenkan` に正規化されるが割当が無い | 良い。`KeyMap::with_overrides` の上に「プリセット = 上書き表」を載せるだけ |
 | 4 | キーコンフィグ編集 UI（設定画面）。**実装済み（Windows: H-137、macOS: H-152 / `30cf061`〈CI・実機確認待ち〉。コア RPC は `set_keymap` / `reset_keymap` / `export_keymap` / `import_keymap` / `replace_keymap`）** | 高 | M〜L | 設定 GUI は記述子駆動で、`keymap.*` は対象外（G-41、H-97）。Windows・macOS とも TOML の手編集のみ | 良い。コアの `get_settings` 記述子に「キー割当表」の型を足し、各フロントは汎用描画（§4.6 の設計案） |
-| 5 | **実装済み（H-120 コア、H-148 Windows）。macOS / iOS は未対応** 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数を「モード」として持つ）。Windows 0.1.30 で `extended_input_modes` 宣言・表示・OS 同期を実装（要実機確認） | 中 | M | `InputMode` は `Hiragana` / `Alphanumeric` の 2 つだけ（`core/protocol/src/view.rs`）。ひらがな以外を連続で打つには毎回 F7 等が必要 | 注意。プロトコル（`InputMode`）の拡張と、各フロントのモード表示・OS 側コンパートメント同期（Windows の `compartment_values`）の変更を伴う。後方互換のため加算的に追加する |
+| 5 | **実装済み（H-120 コア、H-148 Windows、H-158 macOS）。iOS は未対応** 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数を「モード」として持つ）。Windows 0.1.30 と macOS（H-158）で `extended_input_modes` 宣言・表示・切替を実装（要実機確認） | 中 | M | `InputMode` は `Hiragana` / `Alphanumeric` の 2 つだけ（`core/protocol/src/view.rs`）。ひらがな以外を連続で打つには毎回 F7 等が必要 | 注意。プロトコル（`InputMode`）の拡張と、各フロントのモード表示・OS 側コンパートメント同期（Windows の `compartment_values`）の変更を伴う。後方互換のため加算的に追加する |
 | 6 | **実装済み（H-120）** 候補のページ送り（PageUp / PageDown = `PrevPage` / `NextPage`） | 中 | S | 現状、変換中・入力中の PageUp / PageDown は `NoOp`（消費のみ）。1 ページ `num_candidates`（既定 9）を超える候補は ↓ の連打で進む | 良い。Action（`NextPage` / `PrevPage`）を 2 つ足す。候補ウィンドウ側のページ表示は既存（Windows `candidates.rs`、macOS `CandidatePaging.swift`） |
 | 7 | 単語登録（選択範囲 → 登録）と、ユーザー辞書・学習の管理 UI（**管理 UI は Windows: H-138、macOS: H-152〈CI・実機確認待ち〉で実装済み**） | 中 | M〜L | Windows の設定 GUI は「ユーザー辞書の管理 UI（一覧・追加・削除・インポート）が未実装、フォルダを開くのみ」（H-97）。抑制語の UI も未実装（H-89、`docs/real-hardware-checklist.md` §9.3）。選択範囲からの登録は未確認（要確認） | 良い。コアに取り込み（`import_user_dict`）・抑制語（`suppress_candidate`）の RPC が既にあり、UI が無いだけ |
-| 8 | **コア基盤実装済み（H-150）・モデル選定/実測完了（H-155）。実モデル配布導線・フロント UI は未** スタイル変換（範囲 × LLM アクション。差別化点 2） | 高（長期） | L | 設計書 Phase 4。`Action::StyleAction(id)`・`StateKind::StyleAction`・`SegmentKind::Styled`・`[style]` / `[[style.actions]]`・`StyleBackend`・`ConfiguredStyleBackend`・非同期実行・`LlamaStyleBackend`・`capabilities.style_conversion`・`render_prompt` の `{persona}` 注入を H-150 で実装。**H-155（`a59cab3`、`docs/style-model-eval.md`）で指示追従 GGUF モデルを選定・実測完了（デスクトップ標準推奨 `Qwen2.5-1.5B-Instruct` / 軽量推奨 `Qwen2.5-0.5B-Instruct`、Apache-2.0）** | 残タスク: 実モデル配布導線・メモリ予算との両立・フロント側の進行中インジケータ表示 |
+| 8 | **実装済み（H-150 コア・H-155 モデル選定・H-156 CLI 取得・H-157 プロンプト調整・H-162 全 4 フロント進行通知＆アプリ内 DL / 取り込み導線。要実機確認）** スタイル変換（範囲 × LLM アクション。差別化点 2） | 高（長期） | L | 設計書 Phase 4。`StyleAction` コア基盤、`Qwen2.5-1.5B/0.5B` 選定、`fetch-style-model` / `imserver --install-style-model`、`style_pending`/`style_done` 通知の全フロント配線、Windows 設定 UI DL・iOS 取り込み導線まで実装済み | 残タスク: 実機での生成品質・メモリ両立確認 |
 | 9 | スクリーンリーダー対応（候補の読み上げ・状態通知） | 中 | M | 設計書 §4.14「環境に馴染む」に記載。実機確認の記録が無い（要確認） | Windows は UILess 対応済み（H-108）で土台あり。macOS・モバイルは要確認 |
-| 10 | **実装済み（H-148。コア + Web UI、要実機確認。macOS SwiftUI 画面は未）** 設定のエクスポート/インポート（設定・キー割当・辞書・学習の一括） | 中 | M | `export_backup` / `preview_backup` / `apply_backup` / `list_backups` / `restore_backup` と Web UI「バックアップと移行」を 0.1.30 で実装（適用前の自動バックアップ 5 世代・ロールバック付き） | 良い。ユーザーデータは `config.toml`・`learning.tsv`・`user_dict/` の固定構成 |
+| 10 | **実装済み（H-148 コア + Windows Web UI、H-158 macOS SwiftUI タブ。要実機確認）** 設定のエクスポート/インポート（設定・キー割当・辞書・学習の一括） | 中 | M | `export_backup` / `preview_backup` / `apply_backup` / `list_backups` / `restore_backup` と Web UI・macOS「バックアップ」タブを実装（適用前の自動バックアップ 5 世代・ロールバック付き） | 良い。ユーザーデータは `config.toml`・`learning.tsv`・`user_dict/` の固定構成 |
 
 ### 実装しない（見送り）と判断してよいもの
 
@@ -51,7 +51,7 @@
 
 | 項目 | 状態 | 根拠 | ブロッカー・備考 |
 | --- | --- | --- | --- |
-| スタイル変換・`StyleAction` | **コア基盤実装済み（H-150）・モデル選定/実測完了（H-155）。配布導線・フロント UI は未** | 設計書 §4.12・Phase 4、`[style]` / `[[style.actions]]`、`core/engine/src/engine/style.rs`、`core/server/src/style.rs`、`core/infer/src/style.rs`、`docs/style-model-eval.md` | H-155 で `Qwen2.5-1.5B-Instruct`（標準）/ `Qwen2.5-0.5B-Instruct`（軽量）を選定・実測済み。実モデル配布導線・フロント側進行中インジケータが残る |
+| スタイル変換・`StyleAction` | **実装済み（H-150・H-155・H-156・H-157・H-162。要実機確認）** | `core/engine/src/engine/style.rs`、`core/server/src/{style,install_data}.rs`、`core/infer/src/style.rs`、全 4 フロント配線 | `style_pending`/`style_done` 進行表示と `imserver --install-style-model`・UI 導線まで実装済み |
 | 設定 `profile.persona` の注入 | **コア実装済み（H-150）** | `core/infer/src/style.rs`（`render_prompt` の `{persona}` 展開）、`core/server/src/style.rs` | スタイル変換用モデルは H-155 で選定済み（`{persona}` を含む実運用検証はフロント統合後） |
 | キーマップのプリセット | **実装済み（H-120）** | `core/engine/src/keymap.rs`（`Preset`）、`config/default.toml` | §4 参照 |
 | `Direct` 文脈のキー上書き | 未（対象外と決めている） | `keymap.rs`（`with_overrides` は composing / converting 用）、`default.toml` | 英数モード・未入力時のキーは変えられない |
@@ -62,14 +62,14 @@
 | ファンクションキー F8〜F10、無変換キー、カタカナキーの割当 | **実装済み（H-120）** | `keymap.rs` | §1 の 1・3 |
 | 候補のページ送りキー | **実装済み（H-120）** | `keymap.rs`（PageUp / PageDown = `PrevPage` / `NextPage`） | §1 の 6 |
 | 郵便番号・単位変換 | 未 | `core/rewriter`（電卓・日付・記号・絵文字・漢数字・全半角のみ） | 見送り候補（§1） |
-| 英語の自動判定の段階 2・3（先頭を英字／入力中に切替） | 未（予約） | `default.toml` の `[input.auto_english]`、H-51 | 段階 1 のみ実装 |
-| 英語の学習による補正、アプリごとの上書き | 未 | H-51 の「未実装・未確認」 | |
-| 確定済みテキストの再変換候補の選択結果の学習（Windows） | 未 | `progress.md` Windows 節「未実装」 | |
-| 次語予測の LLM 版・英字の予測 | 次語予測の LLM 版は未（要判断）。**英字の予測候補・スペル訂正は実装済み（H-146、要実機確認）** | 設計書 §4.11「未決」、`default.toml` の `predict.next_word`（既定 false）、`english_suggest` / `english_commit` / `literal_correction` | モバイルは予測・訂正・自動修正既定 ON、デスクトップは `literal_correction` 既定 OFF |
-| 前方一致予測の「secure input / 停止アプリを見ていない」点 | **解消（H-120）** | `core/server/src/pipeline.rs` の `predict`、`core/server/tests/predict_secure.rs` | 設計書 §4.11 の【実装の現状】の記述の更新が残る（要確認） |
-| 実行中推論の中断（abort）、モデルの解放（minimal / メモリ逼迫時） | 未（解放は一部実装済み。要確認） | G-12・G-51、`progress.md` | |
-| 投機的デコーディング・GPU オフロード | 未 | 設計書 Phase 6 | |
-| 曖昧入力: 抑制語の登録 UI、「もしかして」強度の画面、確定後の見直し（`retro_review`）の表示と置換 | **抑制語の管理 UI は Windows（H-138）・macOS（H-152、CI・実機確認待ち）で実装済み、`retro_review` の表示と置換は Windows 0.1.30（H-148）で実装済み（要実機確認）**。「もしかして」強度の画面・macOS / iOS の `retro_review` 表示は未 | H-89・H-148・H-152、`real-hardware-checklist.md` §9.3・§9.6 | コアは実装済み |
+| 英語の自動判定の段階 2・3（先頭を英字／入力中に切替） | **実装済み（H-157、既定 `conservative` 維持。要実機確認）** | `default.toml` の `[input.auto_english]`、`core/engine/tests/auto_english.rs` | `standard`（段階 2）・`aggressive`（段階 3）を実装 |
+| 英語の学習による補正、アプリごとの上書き | **実装済み（H-157、要実機確認）** | `[input.auto_english.app_overrides]`、`core/server/src/auto_english.rs` | `auto_english.tsv`（`FlushLock` 保護、secure input 抑止） |
+| 確定済みテキストの再変換候補の選択結果の学習（Windows） | **実装済み（H-159、要実機確認）** | `frontend-windows-tsf/src/text_service.rs` | `reconvert` → `select_candidate` → `Commit` 経路で学習 |
+| 次語予測の LLM 版・英字の予測 | **両方実装済み（次語 LLM 版: H-162 `predict.next_word_llm` 既定 OFF、英字予測/訂正: H-146。要実機確認）** | `default.toml`、`core/infer/src/lib.rs`、`core/server/tests/next_word.rs` | 既定 OFF で安全導入 |
+| 前方一致予測の「secure input / 停止アプリを見ていない」点 | **解消（H-120）** | `core/server/src/pipeline.rs` の `predict`、`core/server/tests/predict_secure.rs` | 設計書 §4.11 も更新済み |
+| 実行中推論の中断（abort）、モデルの解放（minimal / メモリ逼迫時） | **実装済み（abort: H-157、モデル解放: G-13・H-16）** | `core/infer/src/lib.rs`、`core/engine/src/engine.rs`、`core/server/src/pipeline.rs` | チャンク prefill + ステップ検査で安全に中断 |
+| 投機的デコーディング・GPU オフロード | **実装済み（GPU オフロード `gpu_layers`: H-156、KV 接頭辞再利用＆投機的デコード: H-157）** | `core/infer/src/lib.rs`、`core/server/src/setup.rs`、`[conversion] speculative_decoding` / `gpu_layers` | 貪欲デコードと完全一致テスト通過 |
+| 曖昧入力: 抑制語の登録 UI、「もしかして」強度の画面、確定後の見直し（`retro_review`）の表示と置換 | **すべて実装済み（抑制語 UI: H-138/H-152、強度画面: H-159、`retro_review` 表示・置換: H-148 Windows / H-158 macOS / H-161 iOS。要実機確認）** | H-138・H-148・H-152・H-158・H-159・H-161 | コア・デスクトップ・iOS とも実装済み |
 | secure input / 停止アプリ時の学習順位抑止 | **実装済み（H-148）** | `core/engine/src/engine.rs`（`announce_session`）、`core/server/src/pipeline.rs`（`learning_scope`） | テスト `rank_secure.rs`・`session_context.rs` |
 | 辞書の半自動拡張・自前 fine-tune | 未（バックログ） | 設計書 Phase 7 以降 | |
 | Linux 対応 | 未（将来） | 設計書 §5.4・Phase 7 | |
@@ -80,7 +80,7 @@
 | --- | --- | --- | --- |
 | 実機での全体確認 | 実機未確認が残る | `progress.md` の macOS フロント、`pending-checks.md` の macOS 節 | 公証付きリリースは Secrets 登録済みで run 済みの記録あり（H-37・訂正記述） |
 | 設定画面でのキー割当編集 | **実装済み（H-152、`30cf061`、CI・実機確認待ち）** | `KeymapSettingsView.swift` / `KeymapSettingsState.swift` / `EngineSupervisor.swift` | 4 タブ `TabView` の「キー割当」タブ |
-| 更新の手動確認の導線 | 未 | H-100「macOS には同等の導線は未実装」 | |
+| 更新の手動確認の導線 | **実装済み（H-158、要実機確認）** | 入力メニュー＋設定画面一般タブ（`UpdateCheckStatus.swift`） | |
 | ホストのテキスト削除を伴う確定取消（`delete_before` 対応） | 実装有無は要確認 | G-28（フロント側の対応が別途必要と記載） | |
 | 英数モード切替時の入力ソース同期の相互作用 | 要実機確認 | H-49 の「未確認・未対応」 | |
 
@@ -92,36 +92,36 @@
 | 32bit ホスト対応 | 未 | `progress.md` Windows 節 | |
 | 複数ホストでのエンジン共有（常駐ブローカー） | 見送り | H-39・H-43 §4、`progress.md` | 実測が先 |
 | 署名（Authenticode） | 未申請 | H-110・H-113 | 署名団体への申請が必要 |
-| 設定画面（第 2 波）: キーコンフィグ編集 UI、辞書・学習の管理 UI、曖昧入力の UI、設定の一括エクスポート/インポート | **キーコンフィグ編集 UI（H-137）・辞書/学習/抑制語の管理 UI（H-138）・一括エクスポート/インポート（H-148）と `retro_review` 表示・置換（H-148）は実装済み（0.1.26〜0.1.30。0.1.30 は要実機確認）**。曖昧入力の強度・振り返り UI は未 | H-97・H-104・H-130・H-137・H-138・H-148 | 設定画面は 0.1.24 で WebView2 + Web UI に変更（本体のダークモードはシステム追従）。数値入力のスピナーなどは未確認 |
+| 設定画面（第 2 波）: キーコンフィグ編集 UI、辞書・学習の管理 UI、曖昧入力の UI、設定の一括エクスポート/インポート | **すべて実装済み（H-137・H-138・H-148・H-159。要実機確認）** | H-97〜H-159、`core/settings-ui/` | 曖昧入力専用ページ・選択範囲からの単語登録（`WM_COPYDATA`）まで実装済み |
 | `ITfFnConfigure`（言語のオプションの「オプション」「削除」） | **未解決**（0.1.20・0.1.24 とも出ない。再起動後の確認待ち） | H-124・H-126・H-129 | |
 | 設定画面・アイコン・診断・候補位置・変換 UI のテンプレート | 0.1.24 で診断（NG 0・OK 23）と WebView2 の設定画面は確認済み。個別の項目は実機未確認 | H-114〜H-131、`real-hardware-checklist.md` §8.9 | |
 | 候補ウィンドウのマウス操作 | 見送り（v1 非目標） | 設計書 §2.4 | |
-| 辞書・モデルのアプリ内ダウンロード導線 | 未 | `progress.md` Windows 節 | |
+| 辞書・モデルのアプリ内ダウンロード導線 | **実装済み（H-159・H-162。要実機確認）** | `core/settings-ui/src/data.rs`、`imserver --install-data` / `--install-style-model` | 設定画面「データ・ファイル」ページから取得可能 |
 
 ### 2.4 iOS
 
 | 項目 | 状態 | 根拠 | 備考 |
 | --- | --- | --- | --- |
-| 速打ち時のクリック音・触覚が途切れる件 | 未対応（改善要望） | `ios-device-checklist.md` §1、H-44 | |
+| 速打ち時のクリック音・触覚が途切れる件 | **改善実装済み（H-161、要実機確認）** | `FeedbackThrottle.swift`、`KeyboardFeedback.swift` | フルアクセス OFF 互換触覚（H-91）維持 |
 | 取り消し（undo）・やり直し・全選択・ホストアプリを開く | 見送り | H-47 付近の判断（`decisions.md` の「取り消し（undo）/ やり直し」の記述） | 拡張から使える API の制約 |
-| 確定済みテキストの再変換 | 未 | `ios-settings.md`（`exp.reconvert`）、選択範囲の取得に制約 | |
+| 確定済みテキストの再変換 | **実装済み（H-161、`exp.reconvert` 既定 OFF、要実機確認）** | `ReconvertGuard.swift`、`textDocumentProxy.selectedText` | 選択範囲から候補バーの「再変換」チップで実行 |
 | 注目文節だけの確定 | コア側は `CommitFocused` あり。iOS の UI は見送りの記述あり（要確認） | H-30 付近の「見送り」 | |
 | 自動確定・「ー」「っ」補助 | 見送り | H-74 | |
-| 句読点の自動置換・括弧の自動閉じ・クリップボードのタブ以外のアイデア | 未 | `ios-backlog.md` §3 | |
-| `retro_review` の表示 | 未 | `ios-device-checklist.md` 5.8.9 | |
-| `privacy.secure_field_off` の設定項目 | 固定 ON（設定項目は未） | `ios-settings.md` | |
-| 設定画面: キーボード並べ替え、任意アクセント色、ログ上限 | 未 | `ios-settings.md` | |
-| レイアウト編集のサイト GUI の一部 | 要確認 | `ios-keyboard-layout.md`（フェーズ 5 は未実装の記述） | |
-| 実機確認が残る項目（49 件＋§5.9〜§5.10） | 実機未確認 | `pending-checks.md` iOS 節、`ios-device-checklist.md` §5.8〜§5.10 | H-154（Discord 未確定文字列残留修正＋DiagLog 強化）・H-151・H-153 も CI・実機確認待ち |
+| 句読点の自動置換・括弧の自動閉じ・クリップボードのタブ以外のアイデア | **括弧の自動閉じ実装済み（H-161、`autoCloseBrackets` 既定 OFF）・句読点設定既存** | `BracketPairs.swift`、`ios-backlog.md` §3 | その他アイデアは任意バックログ |
+| `retro_review` の表示 | **実装済み（H-161、要実機確認）** | `RetroReviewOffer.swift`、`NagiKeyboardView.swift` | 候補バーに「もしかして」チップ＋`×` 表示 |
+| `privacy.secure_field_off` の設定項目 | **実装済み（H-161、既定 ON、詳細設定）** | `IOSSettings.swift`、`SettingsView.swift` | |
+| 設定画面: キーボード並べ替え、任意アクセント色、ログ上限 | **すべて実装済み（H-161、要実機確認）** | `LayoutSwitchOrder.swift`、`AccentColorMath.swift`、`DiagLogLimit.swift` | |
+| レイアウト編集のサイト GUI の一部 | **フェーズ 5 実装済み**（`web/` 339 テスト通過） | `web/src/lib/components/{LookInspector,RulesEditor,ImageAssets}.svelte` | `ios-keyboard-layout.md` の旧記述も更新済み |
+| 実機確認が残る項目（49 件＋§5.9〜§5.10） | 実機未確認（**H-151・H-153・H-154 はビルド 87 で実機確認済み**） | `pending-checks.md` iOS 節、`ios-device-checklist.md` §5.8〜§5.10 | H-161・H-162 は CI・次ビルド実機確認待ち |
 
 ### 2.5 Android
 
 | 項目 | 状態 | 根拠 | 備考 |
 | --- | --- | --- | --- |
 | 実機での全体確認 | 実機未確認 | H-76・H-86 | |
-| グライド入力 | 未（G3） | `glide-input.md` §4 | |
-| スタイル変換 | **コア基盤実装済み（H-150）・モデル選定/実測完了（H-155）。Android 側未着手** | `mobile-roadmap.md` M4、`docs/style-model-eval.md` | 実モデル配布導線・フロント UI は未 |
-| `data_assets` 自動生成 | 未 | `android-release.md` | |
+| グライド入力 | **実装済み（H-160、CI・実機確認待ち）** | `GlideTracker.kt`、`GlideTrailView.kt`、`LayoutGeometryBuilder.kt` | `set_layout_geometry` 動的フリックマップも実装済み |
+| スタイル変換 | **進行通知・UI 実装済み（H-160・H-162、CI・実機確認待ち）** | `NagiImeService.kt`、`KeyboardView.kt` | `style_pending`/`style_done`/`style_error` 配線済み |
+| `data_assets` 自動生成 | **実装済み（H-160）** | `.github/workflows/android-apk.yml`、`add-data-assets.sh` | |
 | 候補・曖昧入力などのうち iOS にだけ有る項目 | 要確認 | `mobile-roadmap.md` | |
 
 ---
