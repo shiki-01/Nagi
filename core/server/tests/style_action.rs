@@ -261,10 +261,11 @@ fn cancel_while_running_discards_late_result() {
         Duration::from_millis(500),
     );
     assert!(notes.is_empty(), "取り消した結果は届かない: {notes:?}");
-    let late_notes: Vec<Value> = collect_all_until(&mut s, &[], Duration::from_millis(100), |_| false)
-        .into_iter()
-        .filter(|v| v["method"] == "notify")
-        .collect();
+    let late_notes: Vec<Value> =
+        collect_all_until(&mut s, &[], Duration::from_millis(100), |_| false)
+            .into_iter()
+            .filter(|v| v["method"] == "notify")
+            .collect();
     assert!(late_notes.is_empty(), "重複通知は届かない: {late_notes:?}");
 }
 

@@ -140,9 +140,7 @@ pub fn parse_style_install_args_with_env<I: Iterator<Item = String>>(
                 };
             }
             other => {
-                return Err(format!(
-                    "--install-style-model と併用できない引数: {other}"
-                ));
+                return Err(format!("--install-style-model と併用できない引数: {other}"));
             }
         }
     }
@@ -178,7 +176,9 @@ mod runner {
         match p {
             Progress::Skipped { file, .. } => {
                 crate::elog!("imserver: スキップ: {file} (SHA-256 一致)");
-                emit(json!({"stage": stage, "bytes": default_total, "total": default_total, "skipped": true}));
+                emit(
+                    json!({"stage": stage, "bytes": default_total, "total": default_total, "skipped": true}),
+                );
             }
             Progress::Mismatched { file } => {
                 crate::elog!("imserver: {file} は SHA-256 が不一致のため再取得します");
@@ -249,7 +249,9 @@ mod runner {
                 } => {
                     downloaded = true;
                     crate::elog!("imserver: ダウンロード中: {file} ({index}/{count})");
-                    emit(json!({"stage": "dict_fetch", "file": file, "index": index, "count": count}));
+                    emit(
+                        json!({"stage": "dict_fetch", "file": file, "index": index, "count": count}),
+                    );
                 }
                 _ => {}
             })?;
@@ -261,7 +263,9 @@ mod runner {
                 emit(json!({"stage": "dict_build"}));
                 nagi_datafetch::build_mozc_dict(&mozc_dir, &dict_path, &mut |p| {
                     if let Progress::BuildDone { bytes, seconds, .. } = p {
-                        crate::elog!("imserver: 辞書を組み立てました ({bytes} bytes, {seconds:.1}s)");
+                        crate::elog!(
+                            "imserver: 辞書を組み立てました ({bytes} bytes, {seconds:.1}s)"
+                        );
                     }
                 })?;
             } else {
@@ -324,10 +328,8 @@ mod runner {
         let total = preset.info().size;
         let mut changed = false;
         let mut last_emitted = 0u64;
-        let result = nagi_datafetch::fetch_style_model(
-            preset,
-            &args.data_dir.join("models"),
-            &mut |p| {
+        let result =
+            nagi_datafetch::fetch_style_model(preset, &args.data_dir.join("models"), &mut |p| {
                 emit_gguf_progress(
                     "style_model_fetch",
                     total,
@@ -335,8 +337,7 @@ mod runner {
                     &mut changed,
                     p,
                 );
-            },
-        );
+            });
         match result {
             Ok(()) => {
                 emit(json!({"stage": "done", "changed": changed}));
@@ -371,7 +372,10 @@ pub fn run(_args: &InstallArgs) -> Result<(), String> {
 /// feature `data-install` が無効なビルドでは常にエラー
 #[cfg(not(feature = "data-install"))]
 pub fn run_style(_args: &StyleInstallArgs) -> Result<(), String> {
-    Err("このビルドは --install-style-model に対応していません（feature data-install が無効）".to_string())
+    Err(
+        "このビルドは --install-style-model に対応していません（feature data-install が無効）"
+            .to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -472,9 +476,39 @@ mod tests {
             assert_eq!(a.data_dir, PathBuf::from("/env"));
             assert_eq!(a.preset, preset);
         }
-        assert!(parse_style(&["--install-style-model", "--data-dir", "d", "--preset", "huge"], None).is_err());
-        assert!(parse_style(&["--install-style-model", "--data-dir", "d", "--preset"], None).is_err());
+        assert!(
+            parse_style(
+                &[
+                    "--install-style-model",
+                    "--data-dir",
+                    "d",
+                    "--preset",
+                    "huge"
+                ],
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            parse_style(
+                &["--install-style-model", "--data-dir", "d", "--preset"],
+                None
+            )
+            .is_err()
+        );
         assert!(parse_style(&["--install-style-model"], None).is_err());
-        assert!(parse_style(&["--install-style-model", "--data-dir", "d", "--model", "small"], None).is_err());
+        assert!(
+            parse_style(
+                &[
+                    "--install-style-model",
+                    "--data-dir",
+                    "d",
+                    "--model",
+                    "small"
+                ],
+                None
+            )
+            .is_err()
+        );
     }
 }
