@@ -2,6 +2,13 @@
 import AppKit
 import NagiClient
 
+/// 辞書・モデルの取得結果（設定画面「モデル」タブが再取得時の失敗や競合を誤表示しないために使う）
+enum DataInstallOutcome: Equatable {
+    case succeeded
+    case busy
+    case failed
+}
+
 /// 辞書・モデル・語彙の取得（同梱の `imserver --install-data` を実行する）。取得・検証・組み立てはコアが行い、
 /// ここは起動・進捗の表示・エンジンの再起動だけを担う。データは配布元から利用者の手元へ直接取得する（再配布しない）
 extension NagiIMEContext {
@@ -38,17 +45,18 @@ extension NagiIMEContext {
         Task { await installData() }
     }
 
-    /// 取得を実行する（実行中なら何もしない）。終わったらエンジンを再起動して読み込ませる。
+    /// 取得を実行する（実行中なら `.busy` を返す）。終わったらエンジンを再起動して読み込ませる。
     /// `entry` を省くと既定（辞書 + `zenz-v3.1-small`）。設定画面の「モデル」タブは項目ごとに指定する
+    @discardableResult
     @MainActor
-    func installData(_ entry: ModelCatalogEntry = ModelCatalog.recommended) async {
+    func installData(_ entry: ModelCatalogEntry = ModelCatalog.recommended) async -> DataInstallOutcome {
         guard !isInstallingData else {
             toast.show("辞書とモデルをダウンロード中です")
-            return
+            return .busy
         }
         guard let engineURL, let dataDir else {
             toast.show("変換エンジンの場所が分からないため、辞書とモデルを入れられません")
-            return
+            return .failed
         }
         isInstallingData = true
         defer { isInstallingData = false }
@@ -64,7 +72,7 @@ extension NagiIMEContext {
             try process.run()
         } catch {
             toast.show("辞書とモデルを入れられませんでした（変換エンジンを起動できません）")
-            return
+            return .failed
         }
 
         var quarter = -1
@@ -104,10 +112,11 @@ extension NagiIMEContext {
             if !finished {
                 toast.show(entry.isStyleModel ? "スタイル変換モデルを入れられませんでした" : "辞書とモデルを入れられませんでした")
             }
-            return
+            return .failed
         }
         // 取得済みで何も変わっていなければ、読み込み直す必要はない
         if changed { await supervisor.restartNow() }
+        return .succeeded
     }
 }
 #endif

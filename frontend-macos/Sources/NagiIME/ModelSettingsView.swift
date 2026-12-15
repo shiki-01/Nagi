@@ -31,12 +31,18 @@ final class ModelDownloadsModel: ObservableObject {
         installingID = entry.id
         message = "\(entry.title) をダウンロードしています。進み具合は画面の通知に出ます"
         Task { @MainActor [weak self] in
-            await context.installData(entry)
+            let outcome = await context.installData(entry)
             guard let self else { return }
             self.installingID = nil
             self.refresh()
-            self.message = self.installedIDs.contains(entry.id)
-                ? "\(entry.title) を入れました" : "\(entry.title) を入れられませんでした（通知の内容を確認してください）"
+            switch outcome {
+            case .succeeded:
+                self.message = "\(entry.title) を入れました"
+            case .busy:
+                self.message = "別のダウンロードが進行中です。終わってからもう一度お試しください"
+            case .failed:
+                self.message = "\(entry.title) を入れられませんでした（通知の内容を確認してください）"
+            }
         }
     }
 }
