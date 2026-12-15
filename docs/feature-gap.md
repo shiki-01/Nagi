@@ -2,7 +2,7 @@
 
 作成: 2026-11-21（コードは変更せず、現状の読み取りのみで作成）。
 
-**更新: 2026-12-14（H-150・0.1.30 / H-148・H-146 を反映）**: **H-150 でコア未完了 5 項目（Mozc `segmenter.def` 取り込み・D-5 排他ロック完全化・`Action::ToggleSecret` 手動シークレットモード・`nagi-eval --beam`・Phase 4 `StyleAction` / `profile.persona` 注入のコア基盤）を実装した**（スタイル変換の実 GGUF モデル選定・配布・実生成検証とフロント側進行中インジケータは残る）。**0.1.30（H-148）で設定の一括エクスポート/インポート（`export_backup` 等 + Web UI）、Windows の `retro_review` 表示・置換、Windows の `extended_input_modes` 宣言・表示・OS 同期、コアの `set_session_context` による secure input 学習順位抑止を実装した（要実機確認）**。**H-146（`85cb557` で `main` に取り込み）で iOS / Android の英字予測・スペル訂正・自動修正とデスクトップの `literal_correction`（既定 OFF）を実装した（要実機確認）**。残り（曖昧入力の強度設定・振り返り UI、アクセシビリティ確認、macOS の SwiftUI 設定画面のキー割当/辞書管理/バックアップ UI、macOS / iOS の `retro_review`・`extended_input_modes` 対応、スタイル変換の実モデル配布・フロント側進行中インジケータ等）は未実装。
+**更新: 2026-12-15（H-151・H-152・H-150・0.1.30 / H-148・H-146 を反映）**: **H-151（`954626f`）でモバイル（`partial_suggestions`）候補の段階的拡充（読み全体 12→30 件、`convert.suggest_max` 120→200 件、接頭辞長別上限 30/10/8/6 への拡大と各接頭辞での前方一致予測混合）・Converting / Composing 末尾の 5 表記保証（半角カタカナ追加）・次語候補破棄の `×` ボタン（`TouchAction::Cancel` 拡張 + iOS/Android UI）を実装した（Swift/Kotlin は CI・実機確認待ち）**。**H-152（`30cf061`）で macOS 設定画面 第 2 波（キー割当編集 UI・ユーザー辞書管理 UI・学習/抑制語管理 UI、`TabView` 4 タブ化とバックアップ RPC ラッパー）を実装した（CI・実機確認待ち）**。**H-150 でコア未完了 5 項目（Mozc `segmenter.def` 取り込み・D-5 排他ロック完全化・`Action::ToggleSecret` 手動シークレットモード・`nagi-eval --beam`・Phase 4 `StyleAction` / `profile.persona` 注入のコア基盤）を実装した**（スタイル変換の実 GGUF モデル選定・配布・実生成検証とフロント側進行中インジケータは残る）。**0.1.30（H-148）で設定の一括エクスポート/インポート（`export_backup` 等 + Web UI）、Windows の `retro_review` 表示・置換、Windows の `extended_input_modes` 宣言・表示・OS 同期、コアの `set_session_context` による secure input 学習順位抑止を実装した（要実機確認）**。**H-146（`85cb557` で `main` に取り込み）で iOS / Android の英字予測・スペル訂正・自動修正とデスクトップの `literal_correction`（既定 OFF）を実装した（要実機確認）**。残り（曖昧入力の強度設定・振り返り UI、アクセシビリティ確認、macOS 設定画面のバックアップ UI、macOS / iOS の `retro_review`・`extended_input_modes` 対応、スタイル変換の実モデル配布・フロント側進行中インジケータ等）は未実装。
 
 **2026-11-22（0.1.19〜0.1.29。0.1.26 で第 2 波を追加）**: **第 2 波のうち、キーコンフィグ編集 UI（§4.6）と、辞書・学習の管理 UI（ユーザー辞書の一覧・登録・編集・削除・書き出し・取り込み、学習の統計、抑制語）を Windows の設定画面（Web UI）に実装した**（0.1.26。キー割当は 0.1.29 までに操作を作り直した。決定は `docs/decisions.md` H-137・H-138）。印は「**実装済み（H-137）**」「**実装済み（H-138）**」。**既定のキーとプリセットの割当は 0.1.19（H-120）から変わっていない**（`core/engine/src/keymap.rs`・`config/default.toml` は 0.1.19 以降の差分なしを確認）ので、§4.1・§4.4・§4.5 の表は現状どおり。
 
@@ -22,10 +22,10 @@
 | 1 | **実装済み（H-120）** F8（半角カナ）・F9（全角英数）・F10（半角英数）の既定割当、F6〜F10 の循環（無変換 = `CycleForm`、F9・F10 は連打で小文字 → 大文字 → 先頭大文字） | 高 | S | 現状 **F8〜F10 は未割当で、入力中・変換中に押すとキーが消費されて何も起きない**（`keymap.rs` の `resolve_composing` / `resolve_converting` に F6・F7 しか無い）。乗り換え時に最初に困る点 | 良い。Rewriter に全半角・半角カナ変換（`ToHankaku`、`ZENKAKU_ALNUM_ID`、`HANKAKU_ALNUM_ID`）が既にあり、Action とキー割当の追加だけ |
 | 2 | **実装済み（H-120）** 全角スペースの入力（`input.space_width` = half / full / follow_mode。Shift+Space は反対の幅） | 高 | S | 現状、未入力の Space は素通し（半角のみ）。コア・設定に全角スペースの記述は無い（`core/engine`・`core/config` を検索して該当なし）。日本語文書では頻出 | 良い。Direct 文脈で `InsertText("　")` を返すだけ。設定 `input.space_width` を足す |
 | 3 | **実装済み（H-120）** キーマップのプリセット（`standard` / `function_keys` / `ctrl_letters` / `henkan_keys`）と、無変換・カタカナキーの割当 | 高 | M | `keymap.preset` は設定に存在するが**値は読まれておらず**（`core/config/src/lib.rs` の `KeymapSection`、エンジンは `KeyMap::default_preset()` 固定）、設計書 §4.9 の「プリセットを同梱」は未実装。無変換キーは Windows で `Muhenkan` に正規化されるが割当が無い | 良い。`KeyMap::with_overrides` の上に「プリセット = 上書き表」を載せるだけ |
-| 4 | キーコンフィグ編集 UI（設定画面）。**実装済み（H-137。Windows の設定画面。コア RPC は `set_keymap` / `reset_keymap` / `export_keymap` / `import_keymap` / `replace_keymap`。macOS の SwiftUI 画面は未実装）** | 高 | M〜L | 設定 GUI は記述子駆動で、`keymap.*` は対象外（G-41、H-97）。Windows・macOS とも TOML の手編集のみ | 良い。コアの `get_settings` 記述子に「キー割当表」の型を足し、各フロントは汎用描画（§4.6 の設計案） |
+| 4 | キーコンフィグ編集 UI（設定画面）。**実装済み（Windows: H-137、macOS: H-152 / `30cf061`〈CI・実機確認待ち〉。コア RPC は `set_keymap` / `reset_keymap` / `export_keymap` / `import_keymap` / `replace_keymap`）** | 高 | M〜L | 設定 GUI は記述子駆動で、`keymap.*` は対象外（G-41、H-97）。Windows・macOS とも TOML の手編集のみ | 良い。コアの `get_settings` 記述子に「キー割当表」の型を足し、各フロントは汎用描画（§4.6 の設計案） |
 | 5 | **実装済み（H-120 コア、H-148 Windows）。macOS / iOS は未対応** 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数を「モード」として持つ）。Windows 0.1.30 で `extended_input_modes` 宣言・表示・OS 同期を実装（要実機確認） | 中 | M | `InputMode` は `Hiragana` / `Alphanumeric` の 2 つだけ（`core/protocol/src/view.rs`）。ひらがな以外を連続で打つには毎回 F7 等が必要 | 注意。プロトコル（`InputMode`）の拡張と、各フロントのモード表示・OS 側コンパートメント同期（Windows の `compartment_values`）の変更を伴う。後方互換のため加算的に追加する |
 | 6 | **実装済み（H-120）** 候補のページ送り（PageUp / PageDown = `PrevPage` / `NextPage`） | 中 | S | 現状、変換中・入力中の PageUp / PageDown は `NoOp`（消費のみ）。1 ページ `num_candidates`（既定 9）を超える候補は ↓ の連打で進む | 良い。Action（`NextPage` / `PrevPage`）を 2 つ足す。候補ウィンドウ側のページ表示は既存（Windows `candidates.rs`、macOS `CandidatePaging.swift`） |
-| 7 | 単語登録（選択範囲 → 登録）と、ユーザー辞書・学習の管理 UI | 中 | M〜L | Windows の設定 GUI は「ユーザー辞書の管理 UI（一覧・追加・削除・インポート）が未実装、フォルダを開くのみ」（H-97）。抑制語の UI も未実装（H-89、`docs/real-hardware-checklist.md` §9.3）。選択範囲からの登録は未確認（要確認） | 良い。コアに取り込み（`import_user_dict`）・抑制語（`suppress_candidate`）の RPC が既にあり、UI が無いだけ |
+| 7 | 単語登録（選択範囲 → 登録）と、ユーザー辞書・学習の管理 UI（**管理 UI は Windows: H-138、macOS: H-152〈CI・実機確認待ち〉で実装済み**） | 中 | M〜L | Windows の設定 GUI は「ユーザー辞書の管理 UI（一覧・追加・削除・インポート）が未実装、フォルダを開くのみ」（H-97）。抑制語の UI も未実装（H-89、`docs/real-hardware-checklist.md` §9.3）。選択範囲からの登録は未確認（要確認） | 良い。コアに取り込み（`import_user_dict`）・抑制語（`suppress_candidate`）の RPC が既にあり、UI が無いだけ |
 | 8 | **コア基盤実装済み（H-150）。実モデル配布・フロント UI は未** スタイル変換（範囲 × LLM アクション。差別化点 2） | 高（長期） | L | 設計書 Phase 4。`Action::StyleAction(id)`・`StateKind::StyleAction`・`SegmentKind::Styled`・`[style]` / `[[style.actions]]`・`StyleBackend`・`ConfiguredStyleBackend`・非同期実行・`LlamaStyleBackend`・`capabilities.style_conversion`・`render_prompt` の `{persona}` 注入を H-150 で実装（実モデル未配置のため実生成は未検証） | 残タスク: 指示追従 GGUF モデルの選定・配布・メモリ予算との両立、実モデルでの生成検証、フロント側の進行中インジケータ表示 |
 | 9 | スクリーンリーダー対応（候補の読み上げ・状態通知） | 中 | M | 設計書 §4.14「環境に馴染む」に記載。実機確認の記録が無い（要確認） | Windows は UILess 対応済み（H-108）で土台あり。macOS・モバイルは要確認 |
 | 10 | **実装済み（H-148。コア + Web UI、要実機確認。macOS SwiftUI 画面は未）** 設定のエクスポート/インポート（設定・キー割当・辞書・学習の一括） | 中 | M | `export_backup` / `preview_backup` / `apply_backup` / `list_backups` / `restore_backup` と Web UI「バックアップと移行」を 0.1.30 で実装（適用前の自動バックアップ 5 世代・ロールバック付き） | 良い。ユーザーデータは `config.toml`・`learning.tsv`・`user_dict/` の固定構成 |
@@ -69,7 +69,7 @@
 | 前方一致予測の「secure input / 停止アプリを見ていない」点 | **解消（H-120）** | `core/server/src/pipeline.rs` の `predict`、`core/server/tests/predict_secure.rs` | 設計書 §4.11 の【実装の現状】の記述の更新が残る（要確認） |
 | 実行中推論の中断（abort）、モデルの解放（minimal / メモリ逼迫時） | 未（解放は一部実装済み。要確認） | G-12・G-51、`progress.md` | |
 | 投機的デコーディング・GPU オフロード | 未 | 設計書 Phase 6 | |
-| 曖昧入力: 抑制語の登録 UI、「もしかして」強度の画面、確定後の見直し（`retro_review`）の表示と置換 | **抑制語の管理 UI は Windows で実装済み（H-138）、`retro_review` の表示と置換は Windows 0.1.30（H-148）で実装済み（要実機確認）**。「もしかして」強度の画面・macOS / iOS の `retro_review` 表示は未 | H-89・H-148、`real-hardware-checklist.md` §9.3・§9.6 | コアは実装済み |
+| 曖昧入力: 抑制語の登録 UI、「もしかして」強度の画面、確定後の見直し（`retro_review`）の表示と置換 | **抑制語の管理 UI は Windows（H-138）・macOS（H-152、CI・実機確認待ち）で実装済み、`retro_review` の表示と置換は Windows 0.1.30（H-148）で実装済み（要実機確認）**。「もしかして」強度の画面・macOS / iOS の `retro_review` 表示は未 | H-89・H-148・H-152、`real-hardware-checklist.md` §9.3・§9.6 | コアは実装済み |
 | secure input / 停止アプリ時の学習順位抑止 | **実装済み（H-148）** | `core/engine/src/engine.rs`（`announce_session`）、`core/server/src/pipeline.rs`（`learning_scope`） | テスト `rank_secure.rs`・`session_context.rs` |
 | 辞書の半自動拡張・自前 fine-tune | 未（バックログ） | 設計書 Phase 7 以降 | |
 | Linux 対応 | 未（将来） | 設計書 §5.4・Phase 7 | |
@@ -79,7 +79,7 @@
 | 項目 | 状態 | 根拠 | 備考 |
 | --- | --- | --- | --- |
 | 実機での全体確認 | 実機未確認が残る | `progress.md` の macOS フロント、`pending-checks.md` の macOS 節 | 公証付きリリースは Secrets 登録済みで run 済みの記録あり（H-37・訂正記述） |
-| 設定画面でのキー割当編集 | 未 | 記述子駆動（G-41）で `keymap.*` は対象外 | |
+| 設定画面でのキー割当編集 | **実装済み（H-152、`30cf061`、CI・実機確認待ち）** | `KeymapSettingsView.swift` / `KeymapSettingsState.swift` / `EngineSupervisor.swift` | 4 タブ `TabView` の「キー割当」タブ |
 | 更新の手動確認の導線 | 未 | H-100「macOS には同等の導線は未実装」 | |
 | ホストのテキスト削除を伴う確定取消（`delete_before` 対応） | 実装有無は要確認 | G-28（フロント側の対応が別途必要と記載） | |
 | 英数モード切替時の入力ソース同期の相互作用 | 要実機確認 | H-49 の「未確認・未対応」 | |
@@ -134,14 +134,14 @@
 
 | 機能 | Nagi の現状 | 推奨度 | メモ |
 | --- | --- | --- | --- |
-| 予測変換・サジェスト | 実装済み（Tab で前方一致、入力中の候補バー、次語予測は既定オフ。G-23・H-14・H-19。**英字予測・スペル訂正・自動修正は H-146 で実装済み、要実機確認**） | 低（改善のみ） | LLM による次語予測は未決（英字は iOS/Android 既定 ON、デスクトップ `literal_correction` 既定 OFF） |
+| 予測変換・サジェスト | 実装済み（Tab で前方一致、入力中の候補バー、次語予測は既定オフ。G-23・H-14・H-19。**H-151 で段階的部分予測の拡充・接頭辞別前方一致混合・次語候補破棄の `×` ボタンを実装、英字予測・スペル訂正・自動修正は H-146 で実装、いずれも要実機確認**） | 低（改善のみ） | LLM による次語予測は未決（英字は iOS/Android 既定 ON、デスクトップ `literal_correction` 既定 OFF） |
 | ユーザー辞書の同期・クラウド | 非目標（設計書 §2.4） | 見送り | エクスポート/インポートで代替（§1 の 10） |
 | 顔文字・絵文字・記号入力 | 実装済み（H-21・H-55・H-60） | — | 肌色・履歴は未実装（iOS のアイデア。要確認） |
 | 郵便番号変換 | 未 | 低 | §1 の見送り欄 |
 | 日付・時刻・和暦 | 実装済み（H-72） | — | |
 | 単位変換 | 未 | 低 | 電卓と同じ Rewriter に足せる。需要は限定的 |
 | 数式・計算 | 実装済み（H-55） | — | |
-| 漢数字・位取り表記・全角/半角英数 | 実装済み（`core/rewriter`、候補末尾にも並ぶ） | — | |
+| 漢数字・位取り表記・全角/半角英数 | 実装済み（`core/rewriter`。**H-151 で半角カタカナを含む末尾 5 表記を Converting・Composing 末尾に保証**） | — | |
 | カタカナ英語・原語の候補 | 実装済み（H-52） | — | |
 | 英日の自動判定・綴りの「もしかして」 | 段階 1 実装済み（H-51・H-70） | 中 | 段階 2・3 は精度評価後 |
 | ファンクションキー F6〜F10 | **実装済み（H-120）**（F6〜F10・無変換の循環） | — | §1 の 1 |
@@ -149,7 +149,7 @@
 | 再変換（確定済みテキスト） | 実装済み（macOS・Windows。iOS は未） | 中 | iOS は API 制約 |
 | 候補の出所表示 | 実装済み | — | |
 | 候補のページ送り | **実装済み（H-120）**（PageUp / PageDown） | — | §1 の 6 |
-| 候補の学習削除 | 実装済み（Ctrl+Delete） | — | 管理 UI は未 |
+| 候補の学習削除 | 実装済み（Ctrl+Delete） | — | 統計・抑制語管理 UI は Windows（H-138）・macOS（H-152）で実装済み、学習語一覧・個別削除 UI は未 |
 | 範囲のスタイル変換 | **コア基盤実装済み（H-150）。実モデル配布・フロント UI は未** | 高（長期） | §1 の 8 |
 | 日本語への自動誤り補正（曖昧入力） | 実装済み（既定オフ、H-81・H-88・H-89） | 中 | 既定をどうするかは評価次第 |
 
@@ -175,11 +175,11 @@
 
 | 機能 | Nagi の現状 | 推奨度 |
 | --- | --- | --- |
-| 入力履歴・学習の管理 UI（一覧・個別削除） | 学習の全削除はコマンド・設定画面、候補単位の削除はキー。**学習の統計と抑制語の管理は Windows の設定画面に実装済み（H-138。件数と最終保存だけで、学習した語の一覧は出さない）**。語の一覧・個別削除の UI は未 | 中 |
-| 辞書ツール（一覧・編集・インポート/エクスポート） | **Windows の設定画面に実装済み（H-138。一覧・検索・登録・編集・削除・Mozc TSV の書き出し・取り込み）**。コア・macOS の設定にもインポートあり。macOS の SwiftUI 画面の管理 UI は未 | 中 |
+| 入力履歴・学習の管理 UI（一覧・個別削除） | 学習の全削除はコマンド・設定画面、候補単位の削除はキー。**学習の統計と抑制語の管理は Windows（H-138）・macOS（H-152、CI・実機確認待ち）の設定画面に実装済み（件数と最終保存だけで、学習した語の一覧は出さない）**。語の一覧・個別削除の UI は未 | 中 |
+| 辞書ツール（一覧・編集・インポート/エクスポート） | **Windows（H-138）・macOS（H-152、CI・実機確認待ち）の設定画面に実装済み（一覧・検索・登録・編集・削除・Mozc TSV の書き出し・取り込み）** | 中 |
 | 単語登録（選択範囲から） | 要確認（Windows は UI 無し） | 中 |
-| ショートカットのカスタマイズ | **Windows の設定画面で編集できる（H-137）**。macOS は TOML の手編集（composing / converting） | 高 |
-| 設定のエクスポート/インポート | **コアと Web UI（`export_backup` 等）は 0.1.30（H-148）で実装済み（要実機確認）**。macOS SwiftUI 画面は未 | 中 |
+| ショートカットのカスタマイズ | **Windows（H-137）・macOS（H-152、CI・実機確認待ち）の設定画面で編集できる** | 高 |
+| 設定のエクスポート/インポート | **コアと Web UI（`export_backup` 等）は 0.1.30（H-148）で実装済み（要実機確認）**。macOS は RPC ラッパーまで実装済み（H-152）、SwiftUI 画面のバックアップ UI は未 | 中 |
 | アクセシビリティ（スクリーンリーダー） | Windows は UILess 対応。他は要確認 | 中 |
 | 診断・フィードバック送信 | 診断はローカル出力のみ。送信は方針上行わない | 見送り（送信） |
 | アップデート | 実装済み（署名検証付き。Windows は自動適用、macOS は起動時確認） | — |
@@ -311,7 +311,7 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 | プラットフォーム | 状況 |
 | --- | --- |
 | Windows | **編集 UI は実装済み（0.1.26〜0.1.29。H-137）**: 設定 →「キー割当」。場面のタブ、キーを押して取り込む、別のキーに変更 / 別のキーも追加 / 無効にする、プリセットの切替、リセット（行・場面・全体）、書き出し・取り込み。保存は `config.toml` の `[keymap.*]` だけ（原子的・再起動不要）。共通・未入力の文脈と `Insert` / `SetMode` は上書き不可（理由が画面に出る）。以下は 0.1.24 時点の記述: `nagi-settings.exe`（0.1.24 から WebView2）は記述子から項目を描くが、キー割当の表は無かった。**`keymap.preset`（4 種）と `input.space_width` は設定項目として記述子に載っており（`core/config/src/settings.rs`）、設定画面から選べる**（H-120。実機での確認は未記録）。コアの `get_keymap` / `validate_keymap` は実装済み（H-120） |
-| macOS | 未実装（SwiftUI の `SettingsView.swift` は記述子駆動で、キー割当は対象外。コアの RPC は共通なので作れる。H-132・H-137） |
+| macOS | **実装済み（H-152、`30cf061`、CI・実機確認待ち）**: 設定 →「キー割当」タブ（`KeymapSettingsState` + `KeymapSettingsView`）。コアの RPC（`get_keymap` / `set_keymap` / `replace_keymap` / `reset_keymap` / `export_keymap` / `import_keymap`）を利用 |
 | iOS | 物理キー割当は対象外。キーボードレイアウト（キー配置）の編集は別機能（サイト GUI + 取り込み。`ios-keyboard-layout.md`） |
 | Android | 同上（レイアウト取り込み） |
 
@@ -357,7 +357,7 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 
 ### 4.6 キーコンフィグ UI の設計案
 
-> **実装済み（H-137、0.1.26〜0.1.29）**: 下の項目 1・2・5・6（一覧・キー取得・競合表示・インポート/エクスポート・リセット）は Windows の設定画面で実装した。キー取得は `Ctrl, Shift, Alt, Meta` の順・英字は小文字・IME 処理中は `e.code` で補う。競合の警告は拒否ではなく注意として保存後に出す。macOS の SwiftUI 画面は未実装。
+> **実装済み（H-137、0.1.26〜0.1.29／macOS: H-152、`30cf061`、CI・実機確認待ち）**: 下の項目 1・2・5・6（一覧・キー取得・競合表示・インポート/エクスポート・リセット）は Windows の設定画面で実装し、macOS の SwiftUI 画面も H-152 で実装した。Windows のキー取得は `Ctrl, Shift, Alt, Meta` の順・英字は小文字・IME 処理中は `e.code` で補う。競合の警告は拒否ではなく注意として保存後に出す。
 >
 > **実装状況（H-120。0.1.24 時点の記述）**: 項目 3 の検証 RPC（`validate_keymap`）、項目 4 のプリセット切替の土台（`get_keymap` の `preset` 引数）、項目 7 の現在値の列挙（`get_keymap`）、項目 8 の `preset` の実装・`SetMode` のプリセットでの割当は**コアで実装済み**。UI（一覧・キー取得・競合表示・インポート/エクスポート・リセット。項目 1・2・5・6）は、この時点では未実装だった（**0.1.26 で Windows に実装。上の注**）。
 
@@ -380,8 +380,8 @@ preset = "standard"         # standard | function_keys | ctrl_letters | henkan_k
 | --- | --- | --- | --- |
 | A（すぐ）**【実装済み・H-120】** | F8〜F10 の Action と既定割当（半角カナ・全角英数・半角英数、循環）／全角スペース入力と設定／無変換キーの既定割当／候補ページ送り／未割当キーの扱い（入力中に消費だけして何も起きない状態）の見直し（F8〜F10・無変換・ページ送りは割当済み。残りの未割当キーは消費のみのまま） | S × 4 | コアのみ。ゴールデンテスト追加（`140`〜`180`） |
 | B **【実装済み・H-120】** | キーマップのプリセット実装（`preset`）と同梱プリセット（3 種 + 標準）／`Direct` 文脈・`SetMode` はプリセットだけが持つ（利用者の上書きは不可のまま）／キー割当の検証 RPC（`validate_keymap`）・一覧 RPC（`get_keymap`） | M | A の Action が揃っていること |
-| C **【第 2 波。キーコンフィグ UI は Windows で実装済み・H-137、設定の一括エクスポート/インポートはコア + Web UI で実装済み・H-148〈要実機確認〉。macOS SwiftUI 画面は未】** | キーコンフィグ UI（設定画面。Windows・macOS）／設定のエクスポート/インポート | M〜L | B（実装済み）。記述子に新しい型を足す（加算的変更） |
-| D **【第 2 波。Windows の辞書・学習・抑制語の管理 UI は実装済み・H-138、Windows の `retro_review` 表示・置換も実装済み・H-148〈要実機確認〉。選択範囲から単語登録・強度画面・macOS/iOS は未】** | 辞書・学習の管理 UI（一覧・個別削除・選択範囲から単語登録・抑制語）、曖昧入力の抑制語と見直し表示 | L | コアの RPC は実装済み |
+| C **【第 2 波。キーコンフィグ UI は Windows（H-137）・macOS（H-152、CI・実機確認待ち）で実装済み、設定の一括エクスポート/インポートはコア + Web UI で実装済み・H-148〈要実機確認〉。macOS SwiftUI バックアップ UI は未】** | キーコンフィグ UI（設定画面。Windows・macOS）／設定のエクスポート/インポート | M〜L | B（実装済み）。記述子に新しい型を足す（加算的変更） |
+| D **【第 2 波。辞書・学習・抑制語の管理 UI は Windows（H-138）・macOS（H-152、CI・実機確認待ち）で実装済み、Windows の `retro_review` 表示・置換も実装済み・H-148〈要実機確認〉。選択範囲から単語登録・強度画面・macOS/iOS の `retro_review` は未】** | 辞書・学習の管理 UI（一覧・個別削除・選択範囲から単語登録・抑制語）、曖昧入力の抑制語と見直し表示 | L | コアの RPC は実装済み |
 | E **【コアは H-120、Windows の表示・同期は H-148 で実装済み（要実機確認）。macOS / iOS の表示・同期は未】** | 入力モードの拡充（カタカナ・半角カナ・全角英数・半角英数）、ライブ変換のキー切替（`ToggleLive`） | M | プロトコル拡張は `extended_input_modes`（加算的）。macOS / iOS の宣言と表示・OS 同期は未 |
 | F | アクセシビリティ（読み上げ）の確認と補完／~~secure input・停止アプリでの前方一致予測の学習停止~~（H-120 で実装済み） | M | 実機での確認が必要 |
 | G（長期） | スタイル変換の実モデル選定・配布・フロント側進行中インジケータ（コア基盤・ペルソナ注入は H-150 で実装済み）、英語の自動判定の段階 2・3 | L | 精度・メモリ・配布サイズの評価が先 |

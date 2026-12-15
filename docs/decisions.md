@@ -2696,3 +2696,14 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **手動シークレットモード `Action::ToggleSecret`（`2e3efc4`・`22fc6a8`）**: `Action::ToggleSecret` と `Session::manual_secret`（`effective_secure_input = secure_input || manual_secret`、`set_context` で上書きされない）を実装。`session_privacy`（H-146 英字学習含む）・学習・次語予測・`retro_review`・`ModeObserver` を一括抑止する。`[keymap.composing]` / `[keymap.converting]` から割当可（`Direct` 設定割当は既定のまま対象外。テスト: `core/engine/tests/manual_secret.rs`・`core/server/tests/features.rs`）。
 - **`nagi-eval --beam` / `--beam-width <N>`（`2e3efc4`）**: `core/server/src/bin/nagi_eval.rs` に `sentence_candidates` によるビームサーチ込み評価と N-best 上限正解率の出力を追加（未指定時の挙動は不変）。`--no-llm --beam`（幅 10）で TOTAL 403/609（66.2%）・N-best 上限 335/355（94.4%）・p95=1.0ms を確認。
 - **Phase 4 スタイル変換 `StyleAction` 基盤（`c404636`）**: `[style]`（`model_path` / `unload_after_sec` / `max_tokens`）と `[[style.actions]]`（`id` / `name` / `prompt` / `keybind` / `model`）、`Action::StyleAction(id)`、`StateKind::StyleAction`（`Esc` キャンセル、古い `revision` 破棄、`SegmentKind::Styled`＋Backspace/Esc Undo）、`StyleBackend` trait、`ConfiguredStyleBackend`、サーバー非同期実行（`update_preedit` / `notify(style_error)`、`capabilities.style_conversion`）、`core/infer/src/style.rs`（`render_prompt`＋`#[cfg(feature = "llama")]` `LlamaStyleBackend` 遅延ロード/アイドル解放）を実装（プロトコル破壊なし、実 GGUF モデルでの実生成はモデル未配置のため未検証。テスト: `core/engine/tests/style_action.rs`・`core/server/tests/style_action.rs`）。
+
+### H-151. モバイル候補の段階的拡充・末尾 5 表記保証・次語候補の × 破棄ボタン（2026-12-15、ユーザー依頼・実装済み `954626f`）
+
+- **段階的拡充と既定上限の拡大**: `partial_suggestions`（iOS / Android）時の読み全体上限を 12→30 件、既定 `convert.suggest_max` を 120→200 件、接頭辞長別上限（1 文字 30 / 2 文字 10 / 3〜4 文字 8 / 5 文字以上 6）へ拡大し、各接頭辞で学習/ユーザー辞書の前方一致予測も混ぜてスクロール時に単語・文字単位で段階的に展開されるようにした。
+- **末尾 5 表記保証（`form_candidates`）**: `form_candidates`（`FORM_CANDIDATES_MAX = 5`）に半角カタカナを追加し、ひらがな・全角カタカナ・半角カタカナ・全角英数・半角英数（ASCII ローマ字打鍵あり時）の最大 5 表記を Converting に加え Composing（`partial_suggestions` 時）の最後尾へ上限枠外で必ず保証。
+- **次語候補の `×` 破棄ボタン**: コアの `TouchAction::Cancel` を `Direct` 状態かつ次語候補表示中は `consumed = true` で破棄するよう拡張し、iOS（`NagiKeyboardView.swift` の `BarIconButton`）・Android（`KeyboardView.kt` の `nextWordDismissBtn`）とも候補バー一番右に次語候補破棄の `×` ボタンを配置（Swift/Kotlin は CI で実コンパイル確認予定）。
+
+### H-152. macOS 設定画面 第 2 波（キー割当・ユーザー辞書・学習/抑制語管理、2026-12-15、実装済み `30cf061`）
+
+- **RPC ラッパー追加**: `frontend-macos/Sources/NagiClient/EngineSupervisor.swift` へキー割当 6 種・ユーザー辞書 5 種・学習統計/抑制語 4 種・バックアップ 2 種の RPC ラッパーを追加。
+- **状態モデルと 4 タブ設定画面**: SwiftUI 非依存の状態モデル 3 種（`KeymapSettingsState` / `UserDictSettingsState` / `LearningSettingsState`）＋XCTest と、4 タブ（一般・キー割当・ユーザー辞書・学習と抑制語）の `TabView` 設定画面（680×560、iOS 専用設定を一般タブから除外）を実装。CI `macos-frontend.yml` で実コンパイル・テスト予定。
