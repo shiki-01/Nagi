@@ -149,13 +149,14 @@ final class UpdateCheckModel: ObservableObject {
     }
 }
 
-/// 設定画面の本体。一般・キー割当・ユーザー辞書・学習と抑制語・バックアップの 5 タブ。
+/// 設定画面の本体。一般・キー割当・ユーザー辞書・学習と抑制語・モデル・バックアップの 6 タブ。
 struct SettingsView: View {
     @ObservedObject var general: SettingsModel
     @ObservedObject var keymap: KeymapModel
     @ObservedObject var userDict: UserDictModel
     @ObservedObject var learning: LearningModel
     @ObservedObject var backup: BackupModel
+    @ObservedObject var models: ModelDownloadsModel
     @ObservedObject var update: UpdateCheckModel
 
     var body: some View {
@@ -168,6 +169,8 @@ struct SettingsView: View {
                 .tabItem { Label("ユーザー辞書", systemImage: "character.book.closed") }
             LearningSettingsView(model: learning)
                 .tabItem { Label("学習と抑制語", systemImage: "brain") }
+            ModelSettingsView(model: models)
+                .tabItem { Label("モデル", systemImage: "arrow.down.circle") }
             BackupSettingsView(model: backup)
                 .tabItem { Label("バックアップ", systemImage: "externaldrive") }
         }

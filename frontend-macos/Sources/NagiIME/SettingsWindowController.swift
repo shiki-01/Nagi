@@ -11,10 +11,11 @@ final class SettingsWindowController {
     private let userDict: UserDictModel
     private let learning: LearningModel
     private let backup: BackupModel
+    private let models = ModelDownloadsModel()
     private let update: UpdateCheckModel
     private lazy var window: NSWindow = {
         let controller = NSHostingController(
-            rootView: SettingsView(general: model, keymap: keymap, userDict: userDict, learning: learning, backup: backup, update: update))
+            rootView: SettingsView(general: model, keymap: keymap, userDict: userDict, learning: learning, backup: backup, models: models, update: update))
         let w = NSWindow(contentViewController: controller)
         w.title = "Nagi 設定"
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -54,6 +55,7 @@ final class SettingsWindowController {
         userDict.load()
         learning.load()
         backup.load()
+        models.refresh()
         window.makeKeyAndOrderFront(nil)
         // LSUIElement アプリなので明示的にアクティブ化しないと背面に出る
         NSApp.activate(ignoringOtherApps: true)

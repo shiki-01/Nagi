@@ -22,6 +22,7 @@
     function draw(s) {
       statusEl.textContent = "";
       var st = s.status;
+      drawLinks(st.catalog);
       statusEl.appendChild(el("p", { "class": "path", text: st.data_dir || "（データの置き場は未定です）" }));
       statusEl.appendChild(line("辞書（nagi-dict.bin）", st.dict_bytes !== null, st.dict_bytes !== null ? mb(st.dict_bytes) : "なし"));
       var conv = st.models.filter(function (m) { return m.kind === "convert"; });
@@ -63,13 +64,34 @@
       buttons.push(b);
       return b;
     }
+    // 手動取得用の配布情報（/api/data/status の catalog）。外部ブラウザで開く
+    var linksEl = el("div", { "class": "stack" });
+    function drawLinks(catalog) {
+      linksEl.textContent = "";
+      (catalog || []).forEach(function (m) {
+        function link(label, href) {
+          return el("a", { "class": "ext-link", href: href, target: "_blank", rel: "noopener noreferrer", text: label });
+        }
+        linksEl.appendChild(el("div", { "class": "kv" }, [
+          el("span", { "class": "kv-label", text: m.name }),
+          el("span", { "class": "kv-value" }, [
+            el("span", { "class": "muted small", text: m.size + " / " + m.license + " / " + m.file + " " }),
+            link("直接ダウンロード", m.download_url),
+            document.createTextNode(" "),
+            link("配布ページ", m.page_url)
+          ])
+        ]));
+      });
+    }
     var body = el("div", { "class": "card-pad stack" }, [
       statusEl,
       el("p", { "class": "muted", text: "辞書（Mozc OSS 辞書）と変換モデルは、ここから取得できます（ネットワークに接続します。取得済みのファイルは再利用されます）。" }),
       el("div", { "class": "buttons" }, [btn("辞書と変換モデル（標準）を取得", "small"), btn("辞書と軽量モデルを取得", "xsmall"), btn("辞書だけを取得", "none")]),
       el("p", { "class": "muted small", text: "スタイル変換モデル（Qwen2.5-1.5B / 0.5B）もここから取得できます（上の「models」フォルダへ保存され、[style] の model_path で指定できます）。" }),
       el("div", { "class": "buttons" }, [btn("スタイル変換モデル（標準 1.5B）を取得", "style-standard"), btn("スタイル変換モデル（軽量 0.5B）を取得", "style-light")]),
-      result
+      result,
+      el("p", { "class": "muted small", text: "手動で取得するときは、ダウンロードしたファイルを上の「models」フォルダへ置いてください（SHA-256 は配布ページの案内と /support の一覧で確認できます）。" }),
+      linksEl
     ]);
     refresh();
     return ui.section("辞書とモデル", "", ui.card([body]));

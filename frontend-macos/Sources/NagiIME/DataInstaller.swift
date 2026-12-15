@@ -38,9 +38,10 @@ extension NagiIMEContext {
         Task { await installData() }
     }
 
-    /// 取得を実行する（実行中なら何もしない）。終わったらエンジンを再起動して読み込ませる
+    /// 取得を実行する（実行中なら何もしない）。終わったらエンジンを再起動して読み込ませる。
+    /// `entry` を省くと既定（辞書 + `zenz-v3.1-small`）。設定画面の「モデル」タブは項目ごとに指定する
     @MainActor
-    func installData() async {
+    func installData(_ entry: ModelCatalogEntry = ModelCatalog.recommended) async {
         guard !isInstallingData else {
             toast.show("辞書とモデルをダウンロード中です")
             return
@@ -55,7 +56,7 @@ extension NagiIMEContext {
 
         let process = Process()
         process.executableURL = engineURL
-        process.arguments = ["--install-data", "--data-dir", dataDir, "--model", "small"]
+        process.arguments = entry.installArguments(dataDir: dataDir)
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -78,6 +79,15 @@ extension NagiIMEContext {
                     changed = c
                 }
                 var message = progress.message(lastModelQuarter: &quarter)
+                if entry.isStyleModel {
+                    // 辞書・語彙の文言は使わず、スタイル変換モデルとして知らせる
+                    switch progress {
+                    case .done(true): message = "スタイル変換モデルを入れました。変換エンジンを再起動します"
+                    case .done(false): message = "スタイル変換モデルは取得済みです"
+                    case .error(let detail): message = "スタイル変換モデルを入れられませんでした: \(detail)"
+                    default: break
+                    }
+                }
                 if case .warning = progress {
                     // 最後の「入れました」で上書きされないよう、完了時にまとめて知らせる
                     warningMessage = message
@@ -91,7 +101,9 @@ extension NagiIMEContext {
         }
         process.waitUntilExit()
         guard finished, process.terminationStatus == 0 else {
-            if !finished { toast.show("辞書とモデルを入れられませんでした") }
+            if !finished {
+                toast.show(entry.isStyleModel ? "スタイル変換モデルを入れられませんでした" : "辞書とモデルを入れられませんでした")
+            }
             return
         }
         // 取得済みで何も変わっていなければ、読み込み直す必要はない

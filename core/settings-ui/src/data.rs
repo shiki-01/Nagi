@@ -62,9 +62,83 @@ pub struct ModelFile {
     pub bytes: u64,
 }
 
+/// 取得できるモデルの配布情報（画面の「直接ダウンロード」「配布ページ」リンク用）。
+/// URL・ファイル名・SHA-256 の正は `core/datafetch/src/model.rs`（取得自体は `imserver` が行う）
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ModelLink {
+    /// 取得ボタンの選択肢（`model_arg` / `style_preset_arg` が受ける値）
+    pub choice: &'static str,
+    /// `convert`（変換モデル）/ `style`（スタイル変換モデル）
+    pub kind: &'static str,
+    /// 表示名
+    pub name: &'static str,
+    /// 配置先のファイル名
+    pub file: &'static str,
+    /// 大きさの目安（表示用）
+    pub size: &'static str,
+    /// ライセンス表記
+    pub license: &'static str,
+    /// 直接ダウンロードの URL
+    pub download_url: &'static str,
+    /// 配布ページ（Hugging Face）の URL
+    pub page_url: &'static str,
+    /// 配置後のファイルの SHA-256
+    pub sha256: &'static str,
+}
+
+/// 取得できる 4 モデルの配布情報
+pub const MODEL_LINKS: &[ModelLink] = &[
+    ModelLink {
+        choice: "small",
+        kind: "convert",
+        name: "zenz-v3.1-small（標準）",
+        file: "zenz-v3.1-small-Q5_K_M.gguf",
+        size: "約 70 MB",
+        license: "CC BY-SA 4.0",
+        download_url: "https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf",
+        page_url: "https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf",
+        sha256: "4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c",
+    },
+    ModelLink {
+        choice: "xsmall",
+        kind: "convert",
+        name: "zenz-v3.1-xsmall（軽量）",
+        file: "zenz-v3.1-xsmall-Q5_K_M.gguf",
+        size: "約 20 MB",
+        license: "CC BY-SA 4.0",
+        download_url: "https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf",
+        page_url: "https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf",
+        sha256: "189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5",
+    },
+    ModelLink {
+        choice: "style-standard",
+        kind: "style",
+        name: "Qwen2.5-1.5B-Instruct（標準）",
+        file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        size: "約 1.04 GB",
+        license: "Apache-2.0",
+        download_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        page_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+    },
+    ModelLink {
+        choice: "style-light",
+        kind: "style",
+        name: "Qwen2.5-0.5B-Instruct（軽量）",
+        file: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        size: "約 469 MB",
+        license: "Apache-2.0",
+        download_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        page_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        sha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+    },
+];
+
 /// 辞書・モデルの配置状況
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct DataStatus {
+    /// 取得できるモデルの配布情報
+    pub catalog: &'static [ModelLink],
     /// 置き場（決まらないときは `None`）
     pub data_dir: Option<String>,
     /// 辞書 `dict/nagi-dict.bin` の大きさ（無ければ `None`）
@@ -77,6 +151,7 @@ pub struct DataStatus {
 pub fn scan(data_dir: Option<&Path>) -> DataStatus {
     let Some(dir) = data_dir else {
         return DataStatus {
+            catalog: MODEL_LINKS,
             data_dir: None,
             dict_bytes: None,
             models: Vec::new(),
@@ -101,6 +176,7 @@ pub fn scan(data_dir: Option<&Path>) -> DataStatus {
         .collect();
     models.sort_by(|a, b| a.name.cmp(&b.name));
     DataStatus {
+        catalog: MODEL_LINKS,
         data_dir: Some(dir.to_string_lossy().into_owned()),
         dict_bytes,
         models,
@@ -327,6 +403,22 @@ mod tests {
         assert_eq!(style_preset_arg("small"), None);
         assert_eq!(model_arg("../x"), None);
         assert_eq!(model_arg(""), None);
+    }
+
+    #[test]
+    fn model_links_match_install_choices_and_are_https_hf() {
+        for l in MODEL_LINKS {
+            let known = match l.kind {
+                "convert" => model_arg(l.choice).is_some(),
+                _ => style_preset_arg(l.choice).is_some(),
+            };
+            assert!(known, "{}", l.choice);
+            assert_eq!(model_kind(l.file), l.kind, "{}", l.file);
+            assert!(l.download_url.starts_with(l.page_url), "{}", l.choice);
+            assert!(l.page_url.starts_with("https://huggingface.co/"));
+            assert_eq!(l.sha256.len(), 64);
+        }
+        assert_eq!(MODEL_LINKS.len(), 4);
     }
 
     #[test]

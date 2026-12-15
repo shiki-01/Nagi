@@ -6,6 +6,8 @@ public enum DataInstallProgress: Equatable {
     case dictFetch(file: String, index: Int, count: Int, skipped: Bool)
     case dictBuild
     case modelFetch(bytes: Int64, total: Int64, skipped: Bool)
+    /// スタイル変換モデル（`--install-style-model`）
+    case styleModelFetch(bytes: Int64, total: Int64, skipped: Bool)
     /// 英語の語彙（自動判定用）。`bytes == 0` が取得の開始
     case englishFetch(bytes: Int64, total: Int64, skipped: Bool)
     case englishBuild
@@ -43,6 +45,9 @@ public enum DataInstallProgress: Equatable {
         case "dict_build": return .dictBuild
         case "model_fetch":
             return .modelFetch(bytes: l.bytes ?? 0, total: l.total ?? 0, skipped: l.skipped ?? false)
+        case "style_model_fetch":
+            return .styleModelFetch(
+                bytes: l.bytes ?? 0, total: l.total ?? 0, skipped: l.skipped ?? false)
         case "english_fetch":
             return .englishFetch(bytes: l.bytes ?? 0, total: l.total ?? 0, skipped: l.skipped ?? false)
         case "english_build": return .englishBuild
@@ -60,7 +65,7 @@ public enum DataInstallProgress: Equatable {
     /// 細かすぎる進捗（モデルの途中経過）は 25% 刻みでだけ返す
     public func message(lastModelQuarter: inout Int) -> String? {
         switch self {
-        case .dictFetch(_, _, _, true), .modelFetch(_, _, true),
+        case .dictFetch(_, _, _, true), .modelFetch(_, _, true), .styleModelFetch(_, _, true),
             .englishFetch(_, _, true), .loanwordFetch(_, _, true):
             return nil
         case .dictFetch(let file, let index, let count, false):
@@ -73,6 +78,12 @@ public enum DataInstallProgress: Equatable {
             guard quarter != lastModelQuarter else { return nil }
             lastModelQuarter = quarter
             return "変換モデルをダウンロードしています（\(min(quarter * 25, 100))%）"
+        case .styleModelFetch(let bytes, let total, false):
+            guard total > 0 else { return nil }
+            let quarter = Int(bytes * 4 / total)
+            guard quarter != lastModelQuarter else { return nil }
+            lastModelQuarter = quarter
+            return "スタイル変換モデルをダウンロードしています（\(min(quarter * 25, 100))%）"
         case .englishFetch(let bytes, _, false):
             // 小さいので始まりだけ知らせる（途中経過は出さない）
             return bytes == 0 ? "英語の語彙をダウンロードしています" : nil

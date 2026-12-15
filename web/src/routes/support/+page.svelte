@@ -1,12 +1,60 @@
 <script lang="ts">
   import Meta from '$lib/components/Meta.svelte'
   import { ISSUES_URL, REPO_URL } from '$lib/site'
+
+  // 手動取得用のモデル一覧。URL・ファイル名・SHA-256 の正は core/datafetch/src/model.rs
+  const MODELS = [
+    {
+      group: '変換モデル',
+      name: 'zenz-v3.1-small（標準・推奨）',
+      size: '約 70 MB',
+      license: 'CC BY-SA 4.0',
+      file: 'zenz-v3.1-small-Q5_K_M.gguf',
+      download:
+        'https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf/resolve/ddf6e44b2e05ab7ea9a3e31559c5e7948761365c/ggml-model-Q5_K_M.gguf',
+      page: 'https://huggingface.co/Miwa-Keita/zenz-v3.1-small-gguf',
+      sha256: '4de930c06bef8c263aa1aa40684af206db4ce1b96375b3b8ed0ea508e0b14f6c'
+    },
+    {
+      group: '変換モデル',
+      name: 'zenz-v3.1-xsmall（軽量）',
+      size: '約 20 MB',
+      license: 'CC BY-SA 4.0',
+      file: 'zenz-v3.1-xsmall-Q5_K_M.gguf',
+      download:
+        'https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf/resolve/5c0c4db8c8cc66a6ef01520475bebd56b41f6236/ggml-model-Q5_K_M.gguf',
+      page: 'https://huggingface.co/Miwa-Keita/zenz-v3.1-xsmall-gguf',
+      sha256: '189638370c43292fd54ba5e83854b24887ddd57e8914e19095514e663f60c7f5'
+    },
+    {
+      group: 'スタイル変換モデル',
+      name: 'Qwen2.5-1.5B-Instruct（標準）',
+      size: '約 1.04 GB',
+      license: 'Apache-2.0',
+      file: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      download:
+        'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      page: 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF',
+      sha256: '6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e'
+    },
+    {
+      group: 'スタイル変換モデル',
+      name: 'Qwen2.5-0.5B-Instruct（軽量）',
+      size: '約 469 MB',
+      license: 'Apache-2.0',
+      file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
+      download:
+        'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+      page: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF',
+      sha256: '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'
+    }
+  ]
 </script>
 
 <Meta
   title="サポート"
   path="/support"
-  description="Nagi のサポートページ。キーボードの追加方法、フルアクセスの設定、辞書・モデルの取り込み、変換が遅い・出ないときの対処、学習データの削除、レイアウトの取り込みについて。"
+  description="Nagi のサポートページ。キーボードの追加方法、フルアクセスの設定、辞書・モデルの取り込みとダウンロード、変換が遅い・出ないときの対処、学習データの削除、レイアウトの取り込みについて。"
 />
 
 <main class="doc">
@@ -26,6 +74,7 @@
         <li><a href="#add">キーボードを追加するには</a></li>
         <li><a href="#fullaccess">フルアクセスを許可するには</a></li>
         <li><a href="#data">辞書・モデルを取り込むには</a></li>
+        <li><a href="#models">モデルのダウンロード（手動取得）</a></li>
         <li><a href="#slow">変換が遅い・候補が出ないとき</a></li>
         <li><a href="#delete">学習データを削除するには</a></li>
         <li><a href="#layout">キーボードのレイアウトを取り込むには</a></li>
@@ -83,6 +132,38 @@
         </ul>
         <p>
           辞書とモデルの出典とライセンスは、アプリの About タブで確認できます。取得元のサイトからの自動取得機能は、準備中です。
+        </p>
+      </section>
+
+      <section aria-labelledby="models">
+        <h2 id="models">モデルのダウンロード（手動取得）</h2>
+        <p>
+          macOS・Windows・Android の本体アプリは、設定画面からモデルを取得できます。ここでは手動で入手したい方向けに、
+          配布元への直接リンクを載せます。ファイルは配布元（Hugging Face）から直接ダウンロードされ、Nagi は再配布しません。
+          ダウンロードしたファイルは、データの置き場の <code>models</code> フォルダに、下の「配置先ファイル名」で置いてください。
+          置いた後は <code>SHA-256</code> が一致するか確認できます。
+        </p>
+        <ul class="models">
+          {#each MODELS as m (m.file)}
+            <li class="model">
+              <p class="model-name"><strong>{m.name}</strong> <span class="model-group">{m.group}</span></p>
+              <p class="model-meta">サイズ: {m.size} / ライセンス: {m.license}</p>
+              <p class="model-links">
+                <a href={m.download} rel="noopener noreferrer" target="_blank">直接ダウンロード</a>
+                <a href={m.page} rel="noopener noreferrer" target="_blank">配布ページ</a>
+              </p>
+              <dl class="model-detail">
+                <dt>配置先ファイル名</dt>
+                <dd><code>{m.file}</code></dd>
+                <dt>SHA-256</dt>
+                <dd><code class="hash">{m.sha256}</code></dd>
+              </dl>
+            </li>
+          {/each}
+        </ul>
+        <p class="note">
+          辞書（Mozc OSS 辞書）は複数のファイルから組み立てるため、アプリの取得機能をご利用ください。
+          変換モデルは標準（small）と軽量（xsmall）のどちらか 1 つがあれば動きます。スタイル変換モデルは任意です。
         </p>
       </section>
 
@@ -224,6 +305,48 @@
   }
   .toc a:hover {
     color: var(--accent);
+  }
+  .models {
+    list-style: none;
+    margin: 16px 0;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+  }
+  .model {
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .model p {
+    margin: 0 0 6px;
+  }
+  .model-group {
+    margin-left: 8px;
+    color: var(--muted);
+    font-size: 0.8125rem;
+  }
+  .model-meta {
+    color: var(--muted);
+    font-size: 0.875rem;
+  }
+  .model-links {
+    display: flex;
+    gap: 16px;
+  }
+  .model-detail {
+    margin: 8px 0 0;
+    font-size: 0.8125rem;
+  }
+  .model-detail dt {
+    color: var(--muted);
+  }
+  .model-detail dd {
+    margin: 0 0 6px;
+  }
+  .hash {
+    word-break: break-all;
+    user-select: all;
   }
   .prose :global(section:first-child h2) {
     margin-top: 40px;
