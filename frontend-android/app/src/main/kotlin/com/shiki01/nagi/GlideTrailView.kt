@@ -29,6 +29,17 @@ internal class GlideTrailView(context: Context, color: Int, widthPx: Float) : Vi
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    /** 親（WRAP_CONTENT）の高さに影響させない。既定の測り方だとキーボード全体が画面いっぱいに伸びる */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+            MeasureSpec.getSize(heightMeasureSpec)
+        } else {
+            0
+        }
+        setMeasuredDimension(width, height)
+    }
+
     fun setOrigin(x: Float, y: Float) {
         originX = x
         originY = y

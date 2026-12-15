@@ -1767,6 +1767,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
             candScroll.scrollTo(0, 0)
             expandBtn.visibility = View.GONE
             nextWordDismissBtn.visibility = View.GONE
+            pinnedBtn.visibility = View.GONE
             renderToolbar()
             return
         }
@@ -1822,7 +1823,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
      */
     private fun renderToolbar() {
         if (!::actionScroll.isInitialized) return
-        val show = ToolbarLogic.shouldShow(composing, candItems.isEmpty() && bar.pinned == null, false) && segTexts.isEmpty()
+        val show = !styleRunning && ToolbarLogic.shouldShow(composing, candItems.isEmpty() && bar.pinned == null, false) && segTexts.isEmpty()
         val items = if (show) ToolbarLogic.visible(prefs.toolbarItems, prefs.pasteButton, clipboardHasText) else emptyList()
         val showBar = show && items.isNotEmpty()
         actionScroll.visibility = if (showBar) View.VISIBLE else View.GONE
