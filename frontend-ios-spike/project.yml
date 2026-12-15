@@ -207,6 +207,16 @@ targets:
       # クリップボード履歴（種類の判定・刈り込み・保存。NagiFileLock は保存時の排他ロック）
       - path: Shared/ClipboardHistory.swift
       - path: Shared/NagiFileLock.swift
+      # 触覚・クリック音のスロットル判定
+      - path: Shared/FeedbackThrottle.swift
+      # 確定後の見直し（retro_review）・再変換ガード・スタイルエラー文言・括弧自動閉じ・詳細設定の純粋ロジック
+      - path: Shared/RetroReviewOffer.swift
+      - path: Shared/ReconvertGuard.swift
+      - path: Shared/StyleNotify.swift
+      - path: Shared/AccentColorMath.swift
+      - path: Shared/DiagLogLimit.swift
+      - path: Shared/LayoutSwitchOrder.swift
+      - path: Shared/BracketPairs.swift
       - path: Keyboard/KanaKeyTable.swift
       - path: Keyboard/CandidateKind.swift
       - path: Keyboard/TouchLogic.swift

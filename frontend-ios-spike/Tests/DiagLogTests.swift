@@ -12,6 +12,7 @@ final class DiagLogTests: XCTestCase {
 
     override func tearDown() {
         DiagLog.clear()
+        DiagLog.setMaxBytes(kbText: String(DiagLogLimit.defaultKB))
         DiagLog.isEnabled = originalEnabled
         super.tearDown()
     }
@@ -105,5 +106,14 @@ final class DiagLogTests: XCTestCase {
         for (a, b) in zip(numbers, numbers.dropFirst()) {
             XCTAssertEqual(b, a + 1)
         }
+    }
+
+    func testSetMaxBytesUpdatesLimitAndFallsBackOnUnknown() {
+        DiagLog.setMaxBytes(kbText: "256")
+        XCTAssertEqual(DiagLog.maxBytes, 256 * 1024)
+        DiagLog.setMaxBytes(kbText: "1024")
+        XCTAssertEqual(DiagLog.maxBytes, 1024 * 1024)
+        DiagLog.setMaxBytes(kbText: "invalid")
+        XCTAssertEqual(DiagLog.maxBytes, 64 * 1024)
     }
 }

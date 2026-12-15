@@ -318,4 +318,42 @@ final class IOSSettingsTests: XCTestCase {
         // 値そのものは消えずに残る（オンに戻せば復活する）
         XCTAssertEqual(s.string(K.keyboardCommitMethod), "mark")
     }
+
+    // MARK: W2-A 追加項目
+
+    func testW2NewSettingDefaultsAndNormalization() {
+        var s = NagiIOSSettings()
+        XCTAssertTrue(s.secureFieldOff)
+        XCTAssertTrue(s.isSecureInput(fieldIsSecure: true))
+        XCTAssertFalse(s.isSecureInput(fieldIsSecure: false))
+        s.set(K.privacySecureFieldOff, .bool(false))
+        XCTAssertFalse(s.secureFieldOff)
+        XCTAssertFalse(s.isSecureInput(fieldIsSecure: true))
+
+        XCTAssertFalse(s.reconvertEnabled)
+        s.set(K.expReconvert, .bool(true))
+        XCTAssertTrue(s.reconvertEnabled)
+
+        XCTAssertFalse(s.autoCloseBrackets)
+        s.set(K.autoCloseBrackets, .bool(true))
+        XCTAssertTrue(s.autoCloseBrackets)
+
+        XCTAssertEqual(s.accentCustomHex, AccentColorMath.defaultHex)
+        s.set(K.keyboardAccentCustomHex, .string("ff00aa"))
+        XCTAssertEqual(s.accentCustomHex, "#FF00AA")
+        s.set(K.keyboardAccentCustomHex, .string("not-a-color"))
+        XCTAssertEqual(s.accentCustomHex, AccentColorMath.defaultHex)
+
+        XCTAssertEqual(s.diagMaxBytes, 64 * 1024)
+        s.set(K.diagMaxSizeKB, .string("256"))
+        XCTAssertEqual(s.diagMaxBytes, 256 * 1024)
+        s.set(K.diagMaxSizeKB, .string("1024"))
+        XCTAssertEqual(s.diagMaxBytes, 1024 * 1024)
+        s.set(K.diagMaxSizeKB, .string("9999"))
+        XCTAssertEqual(s.diagMaxBytes, 64 * 1024)
+
+        XCTAssertEqual(s.switchOrder, ["kana", "alpha"])
+        s.set(K.keyboardSwitchOrder, .array([.string("emoji"), .string("bogus"), .string("kana"), .string("emoji")]))
+        XCTAssertEqual(s.switchOrder, ["emoji", "kana"])
+    }
 }

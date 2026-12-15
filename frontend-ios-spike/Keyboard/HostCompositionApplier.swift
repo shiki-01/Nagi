@@ -20,6 +20,8 @@ protocol KeyboardHost: AnyObject {
     func hostContextBeforeInput() -> String?
     /// カーソル後ろのテキスト（`documentContextAfterInput`。診断ログ用。取れなければ nil）
     func hostContextAfterInput() -> String?
+    /// 入力欄で選択中のテキスト（`selectedText`、iOS 16+。再変換に使う。取れなければ nil）
+    func hostSelectedText() -> String?
     /// 入力欄に本文があるか（`textDocumentProxy.hasText`。取れなければ nil）
     func hostHasText() -> Bool?
     /// パスワード欄など、学習・文脈の送信・ログを止めるべき入力欄か
@@ -37,6 +39,7 @@ protocol KeyboardHost: AnyObject {
 extension KeyboardHost {
     /// 既定は取れない（テスト用のホストなど）
     func hostContextAfterInput() -> String? { nil }
+    func hostSelectedText() -> String? { nil }
     func hostHasText() -> Bool? { nil }
     func hostKeyboardType() -> UIKeyboardType? { nil }
     func hostReturnKeyType() -> UIReturnKeyType? { nil }

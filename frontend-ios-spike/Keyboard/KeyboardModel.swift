@@ -117,6 +117,12 @@ final class KeyboardModel: ObservableObject {
     @Published private(set) var message: String?
     /// 動作はするが画面に出しておきたい注意（設定の保存先を作れないなど）
     @Published private(set) var warning: String?
+    /// 確定後の見直し（`retro_review`）の「もしかして: <修正案>」の提示。表示中でなければ nil
+    @Published private(set) var retroReviewSurface: String?
+    /// 再変換（`exp.reconvert`）の対象になっているホストの選択文字列。チップを出さないときは nil
+    @Published private(set) var reconvertTarget: String?
+    /// スタイル変換の失敗（`notify` の `style_error`）など、一時的なエラーバナー。自動消去後は nil
+    @Published private(set) var styleErrorMessage: String?
     /// iOS 固有の設定（`ios-settings.json`。focusIn のたびに読み直す）。
     /// 描画が参照する寸法は `NagiKeyMetrics.current` にも同じ値を入れる
     @Published private(set) var ios = NagiIOSSettings()
@@ -259,13 +265,21 @@ final class KeyboardModel: ObservableObject {
 
     deinit {
         if let observer = pasteboardObserver { NotificationCenter.default.removeObserver(observer) }
+        retroExpireWorkItem?.cancel()
+        styleErrorWorkItem?.cancel()
     }
+
+    private var retroOffer = RetroReviewOffer()
+    private var retroExpireWorkItem: DispatchWorkItem?
+    private var styleErrorWorkItem: DispatchWorkItem?
 
     /// 現在のセッションに通知の受け取りを付け、実行環境を報告する（生成時・作り直し時）。
     /// 12 キーの文字表は、まだ取得を試みていなければここで 1 回だけ取得する
     private func attachSession() {
         session?.onPreeditUpdate = { [weak self] update in self?.applyPreeditUpdate(update) }
         session?.onCandidatesUpdate = { [weak self] update in self?.applyCandidatesUpdate(update) }
+        session?.onRetroReview = { [weak self] params in self?.applyRetroReview(params) }
+        session?.onNotify = { [weak self] params in self?.handleNotify(params) }
         session?.startNotifications()
         reportEnvironment(reason: "attach")
         // 新しいセッションは設定 `input.glide` も知らない（次の focusIn で読み直す）
@@ -285,6 +299,8 @@ final class KeyboardModel: ObservableObject {
         old.stopNotifications()
         old.onPreeditUpdate = nil
         old.onCandidatesUpdate = nil
+        old.onRetroReview = nil
+        old.onNotify = nil
     }
 
     /// 電源・熱・メモリ逼迫の状態をコアへ渡す（focusIn、OS の変化通知、メモリ警告、セッション生成時）
@@ -468,6 +484,7 @@ final class KeyboardModel: ObservableObject {
 
     /// 変換中の文字列をホストの入力欄に残す（下線を外して確定扱いにする）。表示も空にする
     private func keepPreeditInHost() {
+        dismissRetroReview()
         applier.keepInHost()
         preedit = ""
         preeditParts = []
@@ -476,6 +493,7 @@ final class KeyboardModel: ObservableObject {
         isNextWordCandidates = false
         selectedCandidate = -1
         isExpanded = false
+        refreshReconvertTarget()
     }
 
     /// コアが応答しなかった。続けて失敗したらコアを作り直す（2 回まで）。それでも直らなければ直接入力に倒す
@@ -505,10 +523,16 @@ final class KeyboardModel: ObservableObject {
         let settings = NagiIOSSettingsStore.load()
         // 描画が参照する値を先に更新してから、@Published で再描画を起こす
         NagiKeyMetrics.current = settings
+        DiagLog.setMaxBytes(kbText: settings.string(NagiIOSSettings.Key.diagMaxSizeKB))
         toggleInput = settings.toggleInput
         applier.commitMethod = HostCompositionApplier.CommitMethod(rawValue: settings.commitMethod) ?? .insert
         if settings != ios { ios = settings }
         refreshClipboardState()
+        refreshReconvertTarget()
+    }
+
+    private var isSecureInputActive: Bool {
+        ios.isSecureInput(fieldIsSecure: host?.hostIsSecure() ?? false)
     }
 
     /// 「貼り付け」ボタンを出すか更新する。`UIPasteboard.hasStrings` は中身を読まず、貼り付け許可の確認も出さない
@@ -521,6 +545,7 @@ final class KeyboardModel: ObservableObject {
     /// フルアクセスが無い・許可されなかった場合は nil になるので、何も入れずにボタンを隠す
     func pasteFromClipboard() {
         toggleState = nil
+        dismissRetroReview()
         // 入力中は出さないボタンだが、押す直前に入力が始まっていた場合に備えて確定してから入れる
         commitPreedit()
         if let text = UIPasteboard.general.string, !text.isEmpty {
@@ -529,7 +554,7 @@ final class KeyboardModel: ObservableObject {
             // 読んだ文字列は履歴にも記録する（履歴がオンのときだけ）
             ClipboardCapture.recordPasted(
                 text, config: ios.clipboardHistory, hasFullAccess: host?.hostHasFullAccess() ?? false,
-                isSecure: host?.hostIsSecure() ?? false, store: clipboardStore)
+                isSecure: isSecureInputActive, store: clipboardStore)
         } else {
             DiagLog.log("paste: clipboard empty or denied")
         }
@@ -545,7 +570,7 @@ final class KeyboardModel: ObservableObject {
         guard config.enabled else { return }
         let recorded = ClipboardCapture.captureIfChanged(
             config: config, hasFullAccess: host?.hostHasFullAccess() ?? false,
-            isSecure: host?.hostIsSecure() ?? false, store: clipboardStore)
+            isSecure: isSecureInputActive, store: clipboardStore)
         if recorded && isClipboardHistoryOpen { reloadClipboardPage() }
     }
 
@@ -570,7 +595,7 @@ final class KeyboardModel: ObservableObject {
     /// 履歴ページの内容を読み直す。パスワード欄・設定オフのときは項目を持たない（内容を出さない）
     func reloadClipboardPage() {
         let config = ios.clipboardHistory
-        let secure = host?.hostIsSecure() ?? false
+        let secure = isSecureInputActive
         var items: [ClipboardItem] = []
         if config.enabled && !secure {
             let now = Date()
@@ -585,11 +610,12 @@ final class KeyboardModel: ObservableObject {
     /// 履歴のカードのタップ: 入力中の文字列を確定してから入れ、ページを閉じる
     func insertClipboardItem(_ item: ClipboardItem) {
         // パスワード欄では履歴を使わない（ページの状態が古くても入れない）
-        guard !(host?.hostIsSecure() ?? false) else {
+        guard !isSecureInputActive else {
             reloadClipboardPage()
             return
         }
         toggleState = nil
+        dismissRetroReview()
         commitPreedit()
         hostInsert(item.text, log: false)
         closeClipboardHistory()
@@ -623,6 +649,23 @@ final class KeyboardModel: ObservableObject {
     /// - touch: QWERTY の押下位置（キーの矩形内の相対位置）。曖昧入力の手がかりで、かなモードのローマ字入力にだけ使う
     func inputText(_ text: String, shift: String?, touch: TouchPoint? = nil) {
         toggleState = nil
+        let output: String
+        if layoutDef.mode == .kana {
+            output = text
+        } else {
+            switch shiftState {
+            case .off: output = text
+            case .once, .caps: output = shift ?? text.uppercased()
+            }
+        }
+        if BracketPairs.insertion(for: output, enabled: ios.autoCloseBrackets, hasPreedit: hasPreedit) != nil {
+            dismissRetroReview()
+            hostInsertDirect(output)
+            englishUndo = nil
+            refreshEnglishSuggestions()
+            if layoutDef.mode != .kana && shiftState == .once { shiftState = .off }
+            return
+        }
         if layoutDef.mode == .kana {
             insertReading(text, touch: touch)
             return
@@ -631,17 +674,14 @@ final class KeyboardModel: ObservableObject {
             insertReading(text)
             return
         }
-        let output: String
-        switch shiftState {
-        case .off: output = text
-        case .once, .caps: output = shift ?? text.uppercased()
-        }
         if composesEnglish {
             insertReading(output)
         } else if englishSuggestActive, EnglishAssistPolicy.isTrigger(output) {
+            dismissRetroReview()
             insertEnglishDelimiter(output)
         } else {
-            hostInsert(output)
+            if !hasPreedit { dismissRetroReview() }
+            hostInsertDirect(output)
             englishUndo = nil
             refreshEnglishSuggestions()
         }
@@ -652,7 +692,7 @@ final class KeyboardModel: ObservableObject {
     /// 設定 `input.compose_numbers` がオン、パスワード欄でなく、日本語入力の流れ（かなから切り替えた・入力中）のときだけ
     private var composesNumbers: Bool {
         NumberCompose.shouldCompose(
-            mode: layoutDef.mode, setting: ios.composeNumbers, isSecure: host?.hostIsSecure() ?? false,
+            mode: layoutDef.mode, setting: ios.composeNumbers, isSecure: isSecureInputActive,
             japaneseContext: japaneseContext, hasPreedit: hasPreedit
         )
     }
@@ -661,17 +701,18 @@ final class KeyboardModel: ObservableObject {
     /// 設定 `input.keep_preedit_on_english` がオンで、入力中の文字列があり、パスワード欄でないときだけ
     private var composesEnglish: Bool {
         EnglishCompose.shouldCompose(
-            mode: layoutDef.mode, keepSetting: ios.keepPreeditOnEnglish, isSecure: host?.hostIsSecure() ?? false,
+            mode: layoutDef.mode, keepSetting: ios.keepPreeditOnEnglish, isSecure: isSecureInputActive,
             hasPreedit: hasPreedit
         )
     }
 
     /// かなモードの文字入力: かな直接 / ASCII（ローマ字）はコアが解決する。コアが無い・消費しないときはそのまま入れる
     private func insertReading(_ text: String, touch: TouchPoint? = nil) {
+        if !hasPreedit { dismissRetroReview() }
         // 座標は英字 1 文字の押下にだけ意味がある。パスワード欄などでは送らない（ログにも出さない）
-        let sentTouch = isSingleLetter(text) && !(host?.hostIsSecure() ?? false) ? touch : nil
+        let sentTouch = isSingleLetter(text) && !isSecureInputActive ? touch : nil
         if !send("text \(logText(text))", { $0.insert(.text(text), touch: sentTouch) }) {
-            hostInsert(text)
+            hostInsertDirect(text)
         }
     }
 
@@ -720,6 +761,7 @@ final class KeyboardModel: ObservableObject {
             }
             insertReading(text)
         } else {
+            if !hasPreedit { dismissRetroReview() }
             hostDeleteBackward(replaceCount)
             hostInsert(text)
         }
@@ -801,6 +843,7 @@ final class KeyboardModel: ObservableObject {
                 }
                 perform(action: action)
             } else if let text = step.text, !text.isEmpty {
+                dismissRetroReview()
                 hostInsert(text)
             } else {
                 DiagLog.log("shortcut aborted at step \(index + 1): empty step")
@@ -865,16 +908,23 @@ final class KeyboardModel: ObservableObject {
 
     func key(_ key: KanaKey, _ gesture: KeyGesture, flick: FlickDetail? = nil) {
         toggleState = nil
+        if !hasPreedit { dismissRetroReview() }
         // フリック入力では、タップは常に先頭の文字。トグル入力では連続タップを置き換えにする
         let effective: KeyGesture = (gesture == .tap && toggleInput) ? .toggle : gesture
+        if ios.autoCloseBrackets, !hasPreedit,
+           let ch = KanaKeyTable.char(for: key, gesture: effective),
+           BracketPairs.insertion(for: ch, enabled: true, hasPreedit: false) != nil {
+            hostInsertDirect(ch)
+            return
+        }
         // フリックの角度は方向のあるフリックにだけ付ける。パスワード欄などでは送らない
-        let sentFlick = (effective == .tap || effective == .toggle || (host?.hostIsSecure() ?? false)) ? nil : flick
+        let sentFlick = (effective == .tap || effective == .toggle || isSecureInputActive) ? nil : flick
         let consumed = send("key12 \(key.rawValue) \(effective.rawValue)") {
             $0.insert(.key12(ReadingInputKey12Inner(key: key, gesture: effective)), flick: sentFlick)
         }
         // コアが使えないときは、押されたキーの文字をそのままホストへ入れる（入力を失わない）
         if !consumed, let char = KanaKeyTable.char(for: key, gesture: effective) {
-            hostInsert(char)
+            hostInsertDirect(char)
         }
     }
 
@@ -885,6 +935,7 @@ final class KeyboardModel: ObservableObject {
 
     func space() {
         toggleState = nil
+        if !hasPreedit { dismissRetroReview() }
         if !send("space", { $0.perform(.space) }) {
             if englishSuggestActive {
                 insertEnglishDelimiter(" ")
@@ -896,6 +947,7 @@ final class KeyboardModel: ObservableObject {
 
     func enter() {
         toggleState = nil
+        if !hasPreedit { dismissRetroReview() }
         if !send("enter", { $0.perform(.enter) }) {
             // 改行では直さない（検索欄などで送信になるため）。打った語は学習する
             if englishSuggestActive { learnEnglishWord(EnglishWord.current(before: englishBuffer), source: .typed) }
@@ -909,6 +961,7 @@ final class KeyboardModel: ObservableObject {
     /// 英字の自動修正の直後なら、修正を取り消して打った綴りに戻す（H-146）
     func backspace() {
         toggleState = nil
+        if !hasPreedit { dismissRetroReview() }
         if !send("backspace", { $0.perform(.backspace) }) {
             if revertEnglishAutocorrect() { return }
             hostDeleteBackward(1)
@@ -924,6 +977,7 @@ final class KeyboardModel: ObservableObject {
         } else if hasPreedit {
             send("move_cursor \(direction.rawValue)") { $0.perform(.moveCursor(direction)) }
         } else {
+            dismissRetroReview()
             DiagLog.log("host adjustCursor \(direction == .left ? -1 : 1)")
             host?.hostAdjustCursor(by: direction == .left ? -1 : 1)
         }
@@ -947,6 +1001,7 @@ final class KeyboardModel: ObservableObject {
             let direction: TouchDirection = steps < 0 ? .left : .right
             for _ in 0..<min(abs(steps), accel ? 200 : 20) { arrow(direction) }
         } else {
+            dismissRetroReview()
             DiagLog.log("host adjustCursor \(steps)")
             host?.hostAdjustCursor(by: steps)
         }
@@ -957,6 +1012,7 @@ final class KeyboardModel: ObservableObject {
     func deleteWordBackward() {
         toggleState = nil
         guard !hasPreedit, let context = host?.hostContextBeforeInput() else { return }
+        dismissRetroReview()
         let count = WordBoundary.deleteCount(before: context)
         guard count > 0 else { return }
         hostDeleteBackward(count)
@@ -964,9 +1020,17 @@ final class KeyboardModel: ObservableObject {
 
     // MARK: - レイアウトの切替
 
-    /// かな ⇄ 英字。かな以外（英字・数字・記号・絵文字）からは、かなに戻る
+    /// 切替キー（`modeSwitch`）: 設定 `keyboard.switch_order` の順に次のレイアウトへ切り替える
     func switchMode() {
-        switchLayout(target: layoutDef.mode == .kana ? "alpha" : "kana")
+        let targets = LayoutSwitchOrder.candidates(order: ios.switchOrder, mode: layoutDef.mode, id: layoutDef.id)
+        let current = LayoutSwitchOrder.element(mode: layoutDef.mode, id: layoutDef.id)
+        if targets.count == 1, targets[0] == current { return }
+        for target in targets {
+            if changeLayout(target: target) {
+                autoSelectedLayout = false
+                return
+            }
+        }
     }
 
     /// ユーザーの操作（レイアウトキー・モード切替）による切替。以後は入力欄の種類による自動選択で戻さない
@@ -991,8 +1055,9 @@ final class KeyboardModel: ObservableObject {
             return false
         }
         toggleState = nil
+        dismissRetroReview()
         let keep = LayoutSwitchKeep.shouldKeep(
-            from: layoutDef.mode, to: next.mode, hasPreedit: hasPreedit, isSecure: host?.hostIsSecure() ?? false,
+            from: layoutDef.mode, to: next.mode, hasPreedit: hasPreedit, isSecure: isSecureInputActive,
             keepOnSymbols: ios.keepPreeditOnSymbols, keepOnEnglish: ios.keepPreeditOnEnglish,
             composeNumbers: ios.composeNumbers
         )
@@ -1160,6 +1225,7 @@ final class KeyboardModel: ObservableObject {
         englishUndo = nil
         resyncEnglishBuffer()
         refreshEnglishSuggestions()
+        refreshReconvertTarget()
     }
 
     /// ホストアプリでの変更をコアに反映する。`config.toml` の更新時刻が変わっていれば `reload_config`
@@ -1202,6 +1268,8 @@ final class KeyboardModel: ObservableObject {
     /// フォーカスを失うとき: 変換中の文字列を確定する
     func focusOut() {
         toggleState = nil
+        dismissRetroReview()
+        dismissStyleError()
         DiagLog.log("focusOut")
         // 操作の途中で離れたとき、状態が残らないようにする
         visual.setSpaceDragOrigin(nil)
@@ -1271,7 +1339,7 @@ final class KeyboardModel: ObservableObject {
     /// 表示中のレイアウトでなぞり入力を受け付けるか。設定 `input.glide` がオン、索引ファイルがある、
     /// かなモードの QWERTY、コアあり、パスワード欄でないときだけ。それ以外は従来のタップ・長押し・フリックのまま
     var isGlideAvailable: Bool {
-        glideSetting && glideIndexAvailable && session != nil && LayoutGeometry.supportsGlide(layout: layoutDef) && !(host?.hostIsSecure() ?? false)
+        glideSetting && glideIndexAvailable && session != nil && LayoutGeometry.supportsGlide(layout: layoutDef) && !isSecureInputActive
     }
 
     /// ストローク中の指の位置（キー領域のローカル座標 = `set_layout_geometry` のキー矩形と同じ座標系）。
@@ -1365,12 +1433,14 @@ final class KeyboardModel: ObservableObject {
             DiagLog.log("toggleState dropped by external text change tail=\(logText(String(context.suffix(4)))) last=\(logText(state.last))")
             toggleState = nil
         }
-        // 自分の操作の結果でない変更（カーソル移動・ほかの入力）なら、英字入力の語を取り直す
+        // 自分の操作の結果でない変更（カーソル移動・ほかの入力）なら、英字入力の語を取り直し、見直し候補も消す
         if Date().timeIntervalSince(lastOwnHostOperation) > ownOperationWindow {
+            dismissRetroReview()
             resyncEnglishBuffer()
             englishUndo = nil
             refreshEnglishSuggestions()
         }
+        refreshReconvertTarget()
         scheduleContextUpdate(delay: 0.05)
         refreshClipboardState()
         // 履歴ページを開いたまま入力欄がパスワード欄に替わったら、内容を引っ込める
@@ -1382,6 +1452,8 @@ final class KeyboardModel: ObservableObject {
     /// 新しい欄の secure 判定を含む文脈をコアへ必ず送り直す
     func hostDocumentChanged() {
         DiagLog.log("document changed")
+        dismissRetroReview()
+        dismissStyleError()
         applier.reset()
         discardCompositionState(contextDelay: 0)
         closeClipboardHistory()
@@ -1401,6 +1473,7 @@ final class KeyboardModel: ObservableObject {
     /// applier の状態は呼び出し側が先に破棄しておく
     private func discardCompositionState(contextDelay: TimeInterval) {
         toggleState = nil
+        dismissRetroReview()
         if let session = session {
             if let result = session.focusOut() { lastRevision = max(lastRevision, result.revision) }
             if let result = session.focusIn() { lastRevision = max(lastRevision, result.revision) }
@@ -1417,6 +1490,7 @@ final class KeyboardModel: ObservableObject {
         isExpanded = false
         englishUndo = nil
         resyncEnglishBuffer()
+        refreshReconvertTarget()
         lastSentContext = nil
         scheduleContextUpdate(delay: contextDelay)
     }
@@ -1438,7 +1512,7 @@ final class KeyboardModel: ObservableObject {
     private func sendContext() {
         guard let session = session, let host = host else { return }
         guard shownMarked.isEmpty, !hasPreedit else { return }
-        let secure = host.hostIsSecure()
+        let secure = isSecureInputActive
         let tail: String? = secure ? nil : String((host.hostContextBeforeInput() ?? "").suffix(contextLength))
         let signature = secure ? "\u{0}secure" : (tail ?? "")
         guard signature != lastSentContext else { return }
@@ -1490,9 +1564,11 @@ final class KeyboardModel: ObservableObject {
         }
         lastRevision = max(lastRevision, result.revision)
         if let n = result.delete_before, n > 0 {
+            dismissRetroReview()
             hostDeleteBackward(Int(n))
         }
         if let commit = result.commit, !commit.isEmpty {
+            dismissRetroReview()
             // 部分確定・全文確定とも同じ決定的な手順（範囲を確定扱い → 表示中の文字数だけ消す → 挿入）。
             // ホスト側の変換中の範囲の追跡に頼る置換は、実機で範囲がずれて二重になる。
             // 残りの変換中は、直後の showPreedit が新しい変換中として入れる
@@ -1504,6 +1580,7 @@ final class KeyboardModel: ObservableObject {
         }
         if let preedit = result.preedit { showPreedit(preedit) }
         if let candidates = result.candidates { showCandidates(candidates) }
+        refreshReconvertTarget()
         DiagLog.log("shownMarked=\(logText(shownMarked)) cursor=\(shownCursor)")
     }
 
@@ -1543,6 +1620,7 @@ final class KeyboardModel: ObservableObject {
         focusIndex = view.focus.map { Int($0) }
         preedit = view.text
         isConverting = view.focus != nil
+        refreshReconvertTarget()
         let cursor = HostCompositionApplier.markedCursor(
             coreCursor: Int(view.cursor), text: view.text, converting: view.focus != nil
         )
@@ -1580,6 +1658,18 @@ final class KeyboardModel: ObservableObject {
 
     // MARK: - ホストへの操作（ログ付き）
 
+    /// 直接テキストを挿入する（括弧の自動閉じ対応）
+    private func hostInsertDirect(_ text: String) {
+        if let pair = BracketPairs.insertion(for: text, enabled: ios.autoCloseBrackets, hasPreedit: hasPreedit) {
+            hostInsert(pair.text)
+            lastOwnHostOperation = Date()
+            DiagLog.log("host adjustCursor \(pair.cursorOffset)")
+            host?.hostAdjustCursor(by: pair.cursorOffset)
+        } else {
+            hostInsert(text)
+        }
+    }
+
     /// - log: false なら内容をログに出さない（クリップボードの内容など）
     private func hostInsert(_ text: String, log: Bool = true) {
         applier.flushPending()
@@ -1602,13 +1692,150 @@ final class KeyboardModel: ObservableObject {
 
     /// ログに出す操作名。パスワード欄などでは、押したキーが分かる（かな 12 キーの行・方向など）ので伏せる
     private func loggedLabel(_ label: String) -> String {
-        guard DiagLog.isEnabled, host?.hostIsSecure() ?? false else { return label }
+        guard DiagLog.isEnabled, isSecureInputActive else { return label }
         return "<secure>"
     }
 
     /// ログ用の文字列。パスワード欄などでは内容を伏せる
     private func logText(_ text: String) -> String {
-        DiagLog.quote(text, redact: host?.hostIsSecure() ?? false)
+        DiagLog.quote(text, redact: isSecureInputActive)
+    }
+}
+
+// MARK: - 確定後の見直し（retro_review）・再変換（exp.reconvert）・通知（style_error）
+
+extension KeyboardModel {
+    private func applyRetroReview(_ params: RetroReviewParams) {
+        guard params.revision >= lastRevision else {
+            DiagLog.log("notify retro_review dropped rev=\(params.revision) < \(lastRevision)")
+            return
+        }
+        guard !isSecureInputActive else {
+            dismissRetroReview()
+            return
+        }
+        let now = Date()
+        retroOffer.show(
+            originalSurface: params.original_surface,
+            candidateSurfaces: params.candidates.map(\.surface),
+            now: now
+        )
+        syncRetroReview(now: now)
+    }
+
+    private func syncRetroReview(now: Date = Date()) {
+        retroExpireWorkItem?.cancel()
+        retroExpireWorkItem = nil
+        let surface = retroOffer.surface(now: now)
+        if retroReviewSurface != surface { retroReviewSurface = surface }
+        if let remaining = retroOffer.remainingLifetime(now: now) {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let current = Date()
+                _ = self.retroOffer.expireIfNeeded(now: current)
+                self.syncRetroReview(now: current)
+            }
+            retroExpireWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.05, execute: item)
+        }
+    }
+
+    /// 確定後の見直し（「もしかして: …」）を閉じる
+    func dismissRetroReview() {
+        retroExpireWorkItem?.cancel()
+        retroExpireWorkItem = nil
+        retroOffer.clear()
+        if retroReviewSurface != nil { retroReviewSurface = nil }
+    }
+
+    /// 確定後の見直し（「もしかして: …」）を採用して、直前の確定文字列を置き換える
+    func acceptRetroReview() {
+        let now = Date()
+        guard let index = retroOffer.acceptIndex(now: now), let session = session else {
+            dismissRetroReview()
+            return
+        }
+        let original = retroOffer.originalSurface(now: now)
+        dismissRetroReview()
+        guard let result = session.acceptRetroReview(index: index) else { return }
+        let savedMarked = shownMarked
+        let savedCursor = shownCursor
+        let before = RetroReviewOffer.committedBefore(
+            contextBefore: host?.hostContextBeforeInput(),
+            markedText: savedMarked,
+            markedCursor: savedCursor,
+            originalSurface: original
+        )
+        guard let edit = RetroReviewOffer.replacement(
+            replaceLenUTF16: result.replace_len_utf16,
+            text: result.text,
+            before: before,
+            originalSurface: original
+        ) else {
+            DiagLog.log("accept_retro_review skipped (context mismatch)")
+            return
+        }
+        DiagLog.log("accept_retro_review delete=\(edit.deleteCount) len=\(edit.text.utf16.count)")
+        if !savedMarked.isEmpty { applier.clear() }
+        hostDeleteBackward(edit.deleteCount)
+        hostInsert(edit.text)
+        if !savedMarked.isEmpty { applier.setMarked(savedMarked, cursor: savedCursor) }
+    }
+
+    /// 選択中のテキストが再変換の対象になるかを更新する
+    func refreshReconvertTarget() {
+        let canQuery = ios.reconvertEnabled && !hasPreedit && !isSecureInputActive
+        let target = ReconvertGuard.targetText(
+            enabled: ios.reconvertEnabled,
+            hasPreedit: hasPreedit,
+            isSecure: isSecureInputActive,
+            selected: canQuery ? host?.hostSelectedText() : nil
+        )
+        if reconvertTarget != target { reconvertTarget = target }
+    }
+
+    /// 選択中のテキストを再変換する（`reconvert` RPC → 変換中状態と候補表示へ移行）
+    func performReconvert() {
+        guard let target = reconvertTarget, !hasPreedit, !isSecureInputActive, let session = session else { return }
+        toggleState = nil
+        dismissRetroReview()
+        reconvertTarget = nil
+        DiagLog.log("reconvert len=\(target.utf16.count)")
+        guard let result = session.reconvert(text: target) else {
+            if !session.lastRequestWasRPCError { noteCoreFailure("reconvert") }
+            return
+        }
+        consecutiveFailures = 0
+        apply(result, origin: "response(reconvert)")
+        if hasPreedit && candidates.isEmpty {
+            send("start_convert(reconvert)") { $0.perform(.startConvert) }
+        }
+    }
+
+    private func handleNotify(_ params: NotifyParams) {
+        if let message = StyleNotify.errorMessage(from: params) {
+            DiagLog.log("notify style_error: \(message)")
+            showStyleError(message)
+        } else if params.level != .info {
+            DiagLog.log("notify code=\(params.code ?? "-") level=\(params.level.rawValue)")
+        }
+    }
+
+    func showStyleError(_ message: String) {
+        styleErrorWorkItem?.cancel()
+        styleErrorMessage = message
+        let item = DispatchWorkItem { [weak self] in
+            self?.styleErrorWorkItem = nil
+            self?.styleErrorMessage = nil
+        }
+        styleErrorWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + StyleNotify.displayDuration, execute: item)
+    }
+
+    func dismissStyleError() {
+        styleErrorWorkItem?.cancel()
+        styleErrorWorkItem = nil
+        if styleErrorMessage != nil { styleErrorMessage = nil }
     }
 }
 
@@ -1618,7 +1845,7 @@ extension KeyboardModel {
     /// 英字入力の予測候補を出す状況か（英字のレイアウト・入力中の文字列なし・パスワード欄でない・設定オン）
     var englishSuggestActive: Bool {
         session != nil && EnglishAssistPolicy.shouldSuggest(
-            mode: layoutDef.mode, setting: ios.englishSuggest, isSecure: host?.hostIsSecure() ?? false,
+            mode: layoutDef.mode, setting: ios.englishSuggest, isSecure: isSecureInputActive,
             hasPreedit: hasPreedit
         )
     }

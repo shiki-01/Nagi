@@ -17,9 +17,11 @@ enum NagiKeyMetrics {
 }
 
 /// 互換モード（システムサウンド）の触覚・クリック音の再生。
-/// `AudioServicesPlaySystemSound` をメインスレッドで呼ぶと、速く打ったときに鳴り終わるまで次の入力が遅れたので、
-/// 専用の直列キューで鳴らす。種類（触覚・音）ごとに再生中なら次の要求は捨てる（重ねない・待たせない）。
-/// 再生中のフラグはキューの上だけで読み書きする
+/// `AudioServicesPlaySystemSound` をメインスレッドで呼ぶと、速く打ったときに入力が遅れたので、専用の直列キューで鳴らす。
+/// 以前は「再生中なら次の要求を捨てる」方式で、再生が終わるまで後続のタップが鳴らず、速打ちで途切れていた。
+/// 今は再生の完了を待たない。種類（触覚・音）ごとに、最小間隔のスロットルと、古い要求の破棄だけで判定する
+/// （`FeedbackThrottle`。キューの詰まりで遅れた要求は捨て、最新の打鍵を優先する）。
+/// 判定の状態はキューの上だけで読み書きする
 private enum CompatFeedbackPlayer {
     enum Kind {
         case haptic, sound
@@ -27,36 +29,32 @@ private enum CompatFeedbackPlayer {
 
     private static let queue = DispatchQueue(label: "com.shiki.nagi.feedback", qos: .userInteractive)
     /// キューの上だけで読み書きする（Swift の並行性検査を抑制）
-    nonisolated(unsafe) private static var hapticPlaying = false
-    nonisolated(unsafe) private static var soundPlaying = false
+    nonisolated(unsafe) private static var hapticThrottle = FeedbackThrottle()
+    nonisolated(unsafe) private static var soundThrottle = FeedbackThrottle()
 
     /// `id` を鳴らす（メインスレッドから呼ぶ。すぐ戻る）。
-    /// `onDropped` は再生中で捨てたときにメインスレッドで呼ぶ（ログ用。ログはメインスレッドで出す）
+    /// `onDropped` は鳴らさずに捨てたときにメインスレッドで呼ぶ（ログ用。ログはメインスレッドで出す）
     static func play(_ id: SystemSoundID, kind: Kind, onDropped: (() -> Void)? = nil) {
+        let requestedAt = ProcessInfo.processInfo.systemUptime
         queue.async {
-            if isPlaying(kind) {
+            let now = ProcessInfo.processInfo.systemUptime
+            let decision: FeedbackThrottle.Decision
+            switch kind {
+            case .haptic: decision = hapticThrottle.decide(requestedAt: requestedAt, now: now)
+            case .sound: decision = soundThrottle.decide(requestedAt: requestedAt, now: now)
+            }
+            guard decision == .fire else {
                 if let onDropped = onDropped { DispatchQueue.main.async(execute: onDropped) }
                 return
             }
-            setPlaying(kind, true)
-            AudioServicesPlaySystemSoundWithCompletion(id) {
-                // 完了ハンドラは任意のスレッドで呼ばれるので、フラグはキューへ戻してから戻す
-                queue.async { setPlaying(kind, false) }
-            }
+            AudioServicesPlaySystemSound(id)
         }
     }
 
-    private static func isPlaying(_ kind: Kind) -> Bool {
-        switch kind {
-        case .haptic: return hapticPlaying
-        case .sound: return soundPlaying
-        }
-    }
-
-    private static func setPlaying(_ kind: Kind, _ value: Bool) {
-        switch kind {
-        case .haptic: hapticPlaying = value
-        case .sound: soundPlaying = value
+    static func reset() {
+        queue.async {
+            hapticThrottle.reset()
+            soundThrottle.reset()
         }
     }
 }
@@ -72,9 +70,10 @@ enum NagiKeyFeedback {
     /// `hasFullAccess` の現在値（診断ログ用）
     nonisolated(unsafe) static var fullAccess = false
 
-    /// 画面の表示時（focusIn）に呼ぶ。ログの回数を数え直す
+    /// 画面の表示時（focusIn）に呼ぶ。ログの回数を数え直し、スロットル状態をリセットする
     static func prepare() {
         logCount = 0
+        CompatFeedbackPlayer.reset()
         let settings = NagiKeyMetrics.current
         DiagLog.log("feedback prepare haptic=\(settings.haptic) sound=\(settings.soundMode) fullAccess=\(fullAccess)")
     }

@@ -131,10 +131,21 @@ struct DataPaths {
     }
 
     /// モデルの配置状況を調べる（App Group → このプロセス専用領域 → バンドルの順）。
-    /// `resolveDataDir` と違い、data/ だけ無い場合や辞書の有無に影響されず、原因を区別できる
+    /// `resolveDataDir` と違い、data/ だけ無い場合や辞書の有無に影響されず、原因を区別できる。
+    /// スタイル変換用モデル（`isStyleModel`）は除外し、既存の変換モデルの選択に影響させない
     static func modelStatus(appGroupId: String = "group.com.shiki01.nagi") -> ModelStatus {
+        scanModels(appGroupId: appGroupId, styleOnly: false)
+    }
+
+    /// スタイル変換用 GGUF モデル（`Qwen2.5-1.5B-Instruct` / `0.5B` 等）の配置状況を調べる
+    static func styleModelStatus(appGroupId: String = "group.com.shiki01.nagi") -> ModelStatus {
+        scanModels(appGroupId: appGroupId, styleOnly: true)
+    }
+
+    private static func scanModels(appGroupId: String, styleOnly: Bool) -> ModelStatus {
         let fileManager = FileManager.default
         let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
+        let registeredStyle = Set(registeredStyleModelNames(appGroupId: appGroupId))
 
         var candidates: [(dir: URL, source: String)] = []
         if let container = container {
@@ -154,14 +165,7 @@ struct DataPaths {
                 continue
             }
             if firstExistingDir == nil { firstExistingDir = candidate.dir.path }
-            let names = ((try? fileManager.contentsOfDirectory(atPath: candidate.dir.path)) ?? [])
-                .filter { $0.lowercased().hasSuffix(".gguf") }
-                .sorted()
-            let files = names.map { name -> ModelFile in
-                let path = candidate.dir.appendingPathComponent(name).path
-                let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? Int64 ?? 0
-                return ModelFile(name: name, path: path, sizeBytes: size)
-            }
+            let files = modelFiles(in: candidate.dir, styleOnly: styleOnly, registeredStyleNames: registeredStyle)
             if !files.isEmpty {
                 return .found(dir: candidate.dir.path, files: files, source: candidate.source)
             }
@@ -172,6 +176,90 @@ struct DataPaths {
             return .noModelsDir(container.appendingPathComponent("data/models").path)
         }
         return .noContainer
+    }
+
+    /// 指定ディレクトリ直下の `.gguf` を変換用 / スタイル用に振り分けて返す（単体テスト可能）
+    static func modelFiles(in dir: URL, styleOnly: Bool, registeredStyleNames: Set<String> = []) -> [ModelFile] {
+        let fileManager = FileManager.default
+        let names = ((try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { name in
+                guard name.lowercased().hasSuffix(".gguf") else { return false }
+                let isStyle = isStyleModelFileName(name) || registeredStyleNames.contains(name)
+                return styleOnly ? isStyle : !isStyle
+            }
+            .sorted()
+        return names.map { name -> ModelFile in
+            let path = dir.appendingPathComponent(name).path
+            let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? Int64 ?? 0
+            return ModelFile(name: name, path: path, sizeBytes: size)
+        }
+    }
+
+    // MARK: - スタイル変換用モデル（Phase 4）
+
+    static let defaultStyleModelFileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    static let lightStyleModelFileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+
+    private static let styleModelPreferenceKey = "style_model_file"
+    private static let styleModelRegistryKey = "style_model_files"
+
+    /// ファイル名からスタイル変換用モデル（`Qwen2.5-1.5B-Instruct` / `0.5B` 等）と判定するか
+    static func isStyleModelFileName(_ fileName: String) -> Bool {
+        let lower = fileName.lowercased()
+        if lower.contains("zenz") { return false }
+        return lower.contains("qwen") || lower.contains("instruct") || lower.contains("style")
+    }
+
+    /// スタイルモデルの種別表示
+    static func styleModelKind(fileName: String) -> String {
+        let lower = fileName.lowercased()
+        if lower.contains("1.5b") { return "1.5B (標準)" }
+        if lower.contains("0.5b") { return "0.5B (軽量)" }
+        if lower.contains("qwen") || lower.contains("instruct") { return "Instruct" }
+        return "カスタム"
+    }
+
+    /// 「スタイルモデルをインポート」で取り込んだファイル名の控え（ファイル名だけでは判別できない場合用）
+    static func registeredStyleModelNames(appGroupId: String = "group.com.shiki01.nagi") -> [String] {
+        UserDefaults(suiteName: appGroupId)?.stringArray(forKey: styleModelRegistryKey) ?? []
+    }
+
+    static func registerStyleModelName(_ name: String, appGroupId: String = "group.com.shiki01.nagi") {
+        guard let defaults = UserDefaults(suiteName: appGroupId) else { return }
+        var list = defaults.stringArray(forKey: styleModelRegistryKey) ?? []
+        if !list.contains(name) {
+            list.append(name)
+            defaults.set(list, forKey: styleModelRegistryKey)
+        }
+    }
+
+    static func unregisterStyleModelName(_ name: String, appGroupId: String = "group.com.shiki01.nagi") {
+        guard let defaults = UserDefaults(suiteName: appGroupId) else { return }
+        var list = defaults.stringArray(forKey: styleModelRegistryKey) ?? []
+        list.removeAll { $0 == name }
+        defaults.set(list, forKey: styleModelRegistryKey)
+    }
+
+    /// 使用するスタイル変換モデルの選び方: ユーザー選択 → 軽量版 (0.5B) → 標準版 (1.5B) → 先頭
+    static func selectStyleModel(from files: [ModelFile], preferredName: String?) -> ModelFile? {
+        if let preferredName = preferredName, let hit = files.first(where: { $0.name == preferredName }) {
+            return hit
+        }
+        if let hit = files.first(where: { $0.name.lowercased() == lightStyleModelFileName }) {
+            return hit
+        }
+        if let hit = files.first(where: { $0.name.lowercased() == defaultStyleModelFileName }) {
+            return hit
+        }
+        return files.first
+    }
+
+    static func preferredStyleModelName(appGroupId: String = "group.com.shiki01.nagi") -> String? {
+        UserDefaults(suiteName: appGroupId)?.string(forKey: styleModelPreferenceKey)
+    }
+
+    static func setPreferredStyleModelName(_ name: String?, appGroupId: String = "group.com.shiki01.nagi") {
+        UserDefaults(suiteName: appGroupId)?.set(name, forKey: styleModelPreferenceKey)
     }
 
     /// 使用するモデルの選び方: 設定で選んだファイル名 → 端末の予算に合う推奨モデル

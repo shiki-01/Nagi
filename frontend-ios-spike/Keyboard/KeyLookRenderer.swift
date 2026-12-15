@@ -27,7 +27,9 @@ enum LookPalette {
             trait.userInterfaceStyle == .dark ? UIColor.systemGray2 : UIColor.systemBackground
         }
         case "function": return UIColor.systemGray4
-        case "accent": return NagiTheme.accentUIColor(NagiKeyMetrics.current.accent)
+        case "accent":
+            let s = NagiKeyMetrics.current
+            return NagiTheme.accentUIColor(s.accent, customHex: s.accentCustomHex)
         case "separator": return UIColor.separator
         default: return UIColor.clear
         }
@@ -128,11 +130,22 @@ struct StyledKeyFace: View, Equatable {
         .animation(animationMs > 0 ? Animation.easeInOut(duration: animationMs / 1000) : nil, value: params)
     }
 
+    /// 文字・アイコンの色。カスタムのアクセント色が明るいときは、既定の白（accent の文字）を黒にしてコントラストを保つ
+    private var labelColor: Color {
+        let s = NagiKeyMetrics.current
+        if s.accent == "custom", params.fill == .token("accent"),
+           params.color == .rgba(r: 255, g: 255, b: 255, a: 255),
+           !AccentColorMath.prefersWhiteForeground(hex: s.accentCustomHex) {
+            return .black
+        }
+        return LookPalette.color(params.color)
+    }
+
     @ViewBuilder
     private var label: some View {
         if let icon = content.icon, KeyIconView.isAvailable(icon) {
             KeyIconView(raw: icon, size: CGFloat(params.iconSize))
-                .foregroundColor(LookPalette.color(params.color))
+                .foregroundColor(labelColor)
         } else {
             Text(content.text ?? "")
                 .font(.system(
@@ -140,7 +153,7 @@ struct StyledKeyFace: View, Equatable {
                     weight: LookPalette.weight(params.fontWeight),
                     design: LookPalette.design(params.fontDesign)
                 ))
-                .foregroundColor(LookPalette.color(params.color))
+                .foregroundColor(labelColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
         }

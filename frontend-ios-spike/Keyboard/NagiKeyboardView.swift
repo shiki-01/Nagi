@@ -43,7 +43,7 @@ struct NagiKeyboardView: View {
         // 設定 `keyboard.accent` / `keyboard.theme`。テーマが変わったときは子のビューも作り直して新しい色を見せる
         // （子のビューは入力が変わらないと再評価されないため）。外観の上書きは KeyboardViewController が行う
         .tint(themeAccent)
-        .id("\(model.ios.theme)-\(model.ios.accent)")
+        .id("\(model.ios.theme)-\(model.ios.accent)-\(model.ios.accentCustomHex)")
     }
 
     /// キー（または展開した候補一覧）の領域
@@ -127,7 +127,15 @@ private struct OneHandedButtons: View {
 /// （設定 `keyboard.key_spacing_pt` を、レイアウトの `metrics` が上書きする）
 private var keyHeight: CGFloat { CGFloat(NagiKeyMetrics.keyHeight) }
 /// アクセントカラー（設定 `keyboard.accent`）
-private var themeAccent: Color { Color(NagiTheme.accentUIColor(NagiKeyMetrics.current.accent)) }
+private var themeAccent: Color {
+    let s = NagiKeyMetrics.current
+    return Color(NagiTheme.accentUIColor(s.accent, customHex: s.accentCustomHex))
+}
+/// アクセントカラーの上に載せる文字・アイコンの色（明るいカスタム色のときは黒）
+private var themeAccentForeground: Color {
+    let s = NagiKeyMetrics.current
+    return Color(NagiTheme.accentForegroundUIColor(s.accent, customHex: s.accentCustomHex))
+}
 /// キーの角丸（設定 `keyboard.key_corner_pt`）
 private var keyCorner: CGFloat { CGFloat(NagiKeyMetrics.current.keyCornerPt) }
 
@@ -692,7 +700,7 @@ private struct LongPressKeyView: View {
                         Text(item.label ?? item.text ?? "").font(.system(size: 20)).lineLimit(1).minimumScaleFactor(0.6)
                     }
                 }
-                .foregroundColor(isSelected ? Color.white : Color(UIColor.label))
+                .foregroundColor(isSelected ? themeAccentForeground : Color(UIColor.label))
                 .frame(width: width, height: height)
                 .background(
                     RoundedRectangle(cornerRadius: keyCorner)
@@ -1128,7 +1136,7 @@ private struct FlickPopup: View {
             let isSelected = (selected == gesture)
             Text(text)
                 .font(.system(size: 22))
-                .foregroundColor(isSelected ? Color.white : Color(UIColor.label))
+                .foregroundColor(isSelected ? themeAccentForeground : Color(UIColor.label))
                 .frame(width: size.width, height: size.height)
                 .background(
                     RoundedRectangle(cornerRadius: keyCorner)
@@ -1178,13 +1186,42 @@ private struct CandidateBar: View {
                     .foregroundColor(.red)
                     .lineLimit(2)
                 Spacer(minLength: 0)
+            } else if let styleError = model.styleErrorMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(.orange)
+                    Text(styleError)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(UIColor.label))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    BarIconButton(
+                        systemName: "xmark", label: "エラー表示を閉じる", identifier: "candidate.dismissStyleError"
+                    ) { model.dismissStyleError() }
+                }
             } else if ToolbarLogic.shouldShow(
                 hasPreedit: model.hasPreedit, candidatesEmpty: model.candidates.isEmpty, hasMessage: false
             ) {
                 // 入力中でなく候補も無いときは、候補バーの場所にツールバー（レイアウトの `toolbar`、無ければ設定
                 // `toolbar.items`）を出す。候補が来たら候補バーに切り替わる（バーの高さは変わらない）。
-                // このとき候補は空なので、候補の一覧（ScrollView）は出さない
-                ToolbarRow(model: model)
+                // 確定後の見直し（`retro_review`）や再変換対象があれば、そのチップもここに出す
+                if let retro = model.retroReviewSurface {
+                    RetroReviewChip(
+                        surface: retro,
+                        onAccept: { model.acceptRetroReview() },
+                        onDismiss: { model.dismissRetroReview() }
+                    )
+                    if model.reconvertTarget != nil {
+                        ReconvertChip { model.performReconvert() }
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    if model.reconvertTarget != nil {
+                        ReconvertChip { model.performReconvert() }
+                    }
+                    ToolbarRow(model: model)
+                }
                 if let warning = model.warning {
                     Text(warning)
                         .font(.system(size: 11))
@@ -1237,6 +1274,13 @@ private struct CandidateBar: View {
                         model.selectCandidate(pinned.id)
                     }
                     .accessibilityIdentifier("candidate.\(model.candidates.firstIndex(where: { $0.id == pinned.id }) ?? pinned.id)")
+                }
+                if let retro = model.retroReviewSurface {
+                    RetroReviewChip(
+                        surface: retro,
+                        onAccept: { model.acceptRetroReview() },
+                        onDismiss: { model.dismissRetroReview() }
+                    )
                 }
                 // 次語予測は展開パネルを使わない（候補数が少なく、選ぶとそのまま挿入される）。
                 // 押せる範囲は矢印だけでなく、候補バーの高さいっぱい
@@ -1434,6 +1478,91 @@ private struct PinnedFuzzyButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.hint.map { "\($0)、\(item.surface)" } ?? item.surface)
+    }
+}
+
+/// 確定後の見直し（`retro_review`）の「もしかして: <修正案>」チップ＋`×`（却下）ボタン
+private struct RetroReviewChip: View {
+    let surface: String
+    let onAccept: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: {
+                NagiKeyFeedback.keyDown()
+                onAccept()
+            }) {
+                HStack(spacing: 3) {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 13))
+                        .foregroundColor(.orange)
+                    Text(verbatim: "もしかして: \(surface)")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(Color(UIColor.label))
+                        .lineLimit(1)
+                }
+                .padding(.leading, 10)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("もしかして: \(surface)")
+            .accessibilityIdentifier("candidate.retroReviewAccept")
+
+            Button(action: {
+                NagiKeyFeedback.keyDown()
+                onDismiss()
+            }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Color(UIColor.secondaryLabel))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("見直し候補を閉じる")
+            .accessibilityIdentifier("candidate.retroReviewDismiss")
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color(UIColor.systemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.orange.opacity(0.6), lineWidth: 1)
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
+    }
+}
+
+/// 選択テキストの再変換（`exp.reconvert`）アクションチップ
+private struct ReconvertChip: View {
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: {
+            NagiKeyFeedback.keyDown()
+            onTap()
+        }) {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 13))
+                Text("再変換")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundColor(themeAccentForeground)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(themeAccent)
+            )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("再変換")
+        .accessibilityIdentifier("candidate.reconvert")
     }
 }
 

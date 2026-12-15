@@ -209,12 +209,20 @@ final class ThemeTests: XCTestCase {
     func testEveryAccentChoiceHasAColor() {
         let def = NagiIOSSettings.definition(for: NagiIOSSettings.Key.keyboardAccent)
         guard case .choice(let choices)? = def?.kind else { return XCTFail("choice ではない") }
-        XCTAssertEqual(Set(choices.map { $0.value }), ["blue", "green", "orange", "pink", "gray"])
-        let colors = choices.map { NagiTheme.accentUIColor($0.value) }
+        XCTAssertEqual(Set(choices.map { $0.value }), ["blue", "green", "orange", "pink", "gray", "custom"])
+        let presets = choices.map { $0.value }.filter { $0 != "custom" }
+        let colors = presets.map { NagiTheme.accentUIColor($0) }
         for i in 0..<colors.count {
             for j in (i + 1)..<colors.count { XCTAssertNotEqual(colors[i], colors[j]) }
         }
         XCTAssertEqual(NagiTheme.accentUIColor("unknown"), NagiTheme.accentUIColor("blue"))
+        XCTAssertNotEqual(
+            NagiTheme.accentUIColor("custom", customHex: "#FF0000"),
+            NagiTheme.accentUIColor("blue")
+        )
+        XCTAssertEqual(NagiTheme.accentForegroundUIColor("custom", customHex: "#FFFF00"), .black)
+        XCTAssertEqual(NagiTheme.accentForegroundUIColor("custom", customHex: "#112233"), .white)
+        XCTAssertEqual(NagiTheme.accentForegroundUIColor("blue"), .white)
     }
 
     func testNewSettingsDefaultsAndRounding() {

@@ -370,6 +370,10 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.documentContextAfterInput
     }
 
+    func hostSelectedText() -> String? {
+        textDocumentProxy.selectedText
+    }
+
     func hostKeyboardType() -> UIKeyboardType? {
         textDocumentProxy.keyboardType
     }
@@ -387,6 +391,7 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
     }
 
     func hostIsSecure() -> Bool {
+        guard NagiKeyMetrics.current.secureFieldOff else { return false }
         let proxy = textDocumentProxy
         if proxy.isSecureTextEntry ?? false { return true }
         // パスワード・ワンタイムコードの入力欄（secure でなくても文脈・学習の対象にしない）

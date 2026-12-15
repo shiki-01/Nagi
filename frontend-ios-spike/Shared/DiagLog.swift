@@ -12,9 +12,25 @@ import Foundation
 enum DiagLog {
     static let enabledKey = "diagLogEnabled"
     /// ファイルの上限（バイト）。超えたら切り詰める
-    static let maxBytes = 64 * 1024
+    /// （設定 `diag.max_size_kb`。`KeyboardModel` と設定画面が `setMaxBytes` で更新する。既定 64KB）
+    static var maxBytes: Int {
+        limitLock.lock()
+        defer { limitLock.unlock() }
+        return limit
+    }
     /// 切り詰めたあとに残す量（バイト。行の途中から始まらないよう、最初の改行の次から）
-    private static let keepBytes = 32 * 1024
+    private static var keepBytes: Int { DiagLogLimit.keepBytes(maxBytes: maxBytes) }
+
+    private static let limitLock = NSLock()
+    nonisolated(unsafe) private static var limit = DiagLogLimit.defaultKB * 1024
+
+    /// 上限サイズを設定値（KB の文字列）で更新する
+    static func setMaxBytes(kbText: String) {
+        let bytes = DiagLogLimit.maxBytes(kbText: kbText)
+        limitLock.lock()
+        limit = bytes
+        limitLock.unlock()
+    }
 
     private static let queue = DispatchQueue(label: "com.shiki.nagi.diaglog")
     private static let defaults = UserDefaults(suiteName: SharedStore.shared.appGroupId)

@@ -26,7 +26,11 @@ enum ProductSession {
         // この拡張のメモリ予算（footprint + 残り）。モデルの推奨に使い、ホストアプリの表示用にも記録する（H-22）
         let budgetMB = MemoryProbe.processBudgetMB()
         DataPaths.recordExtensionBudgetMB(budgetMB, appGroupId: store.appGroupId)
-        let prepared = prepareUserDir(store: store, modelPath: preferredModelPath(store: store, budgetMB: budgetMB))
+        let prepared = prepareUserDir(
+            store: store,
+            modelPath: preferredModelPath(store: store, budgetMB: budgetMB),
+            styleModelPath: preferredStyleModelPath(store: store)
+        )
         // 上限が小さい端末では、コアが LLM を読み込まず辞書のみで動く（decisions.md H-8）
         guard let engine = NagiEngine(
             dataDir: dataDir,
@@ -59,6 +63,17 @@ enum ProductSession {
             from: files,
             preferredName: DataPaths.preferredModelName(appGroupId: store.appGroupId),
             budgetMB: budgetMB > 0 ? budgetMB : nil
+        )?.path
+    }
+
+    /// スタイル変換用モデルのパス（未配置なら nil）。通常の変換モデルとは独立に解決する
+    static func preferredStyleModelPath(store: SharedStore) -> String? {
+        guard case .found(_, let files, _) = DataPaths.styleModelStatus(appGroupId: store.appGroupId) else {
+            return nil
+        }
+        return DataPaths.selectStyleModel(
+            from: files,
+            preferredName: DataPaths.preferredStyleModelName(appGroupId: store.appGroupId)
         )?.path
     }
 
@@ -105,7 +120,7 @@ enum ProductSession {
     /// ユーザーデータのディレクトリを用意し、`config.toml` を既定値で作る。
     /// 候補は順に `<App Group>/user`、拡張自身の Application Support、一時ディレクトリ。
     /// どれも作れなければ `path` が nil で、`detail` に各候補の失敗理由を入れる
-    static func prepareUserDir(store: SharedStore, modelPath: String?) -> (path: String?, detail: String) {
+    static func prepareUserDir(store: SharedStore, modelPath: String?, styleModelPath: String? = nil) -> (path: String?, detail: String) {
         let fileManager = FileManager.default
         var candidates: [URL] = []
         var failures: [String] = []
@@ -119,10 +134,11 @@ enum ProductSession {
         }
         candidates.append(fileManager.temporaryDirectory.appendingPathComponent("nagi-user", isDirectory: true))
 
+        let resolvedStyle = styleModelPath ?? preferredStyleModelPath(store: store)
         for dir in candidates {
             do {
                 try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-                try writeConfigIfGenerated(in: dir, modelPath: modelPath)
+                try writeConfigIfGenerated(in: dir, modelPath: modelPath, styleModelPath: resolvedStyle)
                 return (dir.path, "")
             } catch {
                 failures.append("\(dir.lastPathComponent): \(error.localizedDescription)")
@@ -133,8 +149,8 @@ enum ProductSession {
 
     /// `config.toml` が無い、または自動生成のままなら、既定値で作り直す。
     /// ユーザーが編集した設定（設定画面での変更を含む）は書き換えない。ただしモデルのパスだけは、
-    /// `[conversion]` の `model = '...'` の行が既にあれば、配置済みのモデルに追随させる
-    private static func writeConfigIfGenerated(in dir: URL, modelPath: String?) throws {
+    /// `[conversion]` の `model = '...'`（および `[style]` の `model_path = '...'`）の行が既にあれば、配置済みのモデルに追随させる
+    private static func writeConfigIfGenerated(in dir: URL, modelPath: String?, styleModelPath: String?) throws {
         let configURL = dir.appendingPathComponent("config.toml")
         let existing = try? String(contentsOf: configURL, encoding: .utf8)
         // ファイルはあるが読めない（権限・文字コードなど）ときは、ユーザーの設定かもしれないので上書きしない
@@ -149,7 +165,26 @@ enum ProductSession {
             try text.write(to: configURL, atomically: true, encoding: .utf8)
         }
         if let existing = existing, !isPristineGenerated(existing) {
-            if let modelPath = modelPath, let updated = replacingModelLine(in: existing, with: modelPath), updated != existing {
+            var updated = existing
+            var changed = false
+            if let modelPath = modelPath,
+               let next = replacingKeyLine(in: updated, section: "[conversion]", key: "model", with: modelPath),
+               next != updated {
+                updated = next
+                changed = true
+            }
+            if let styleModelPath = styleModelPath {
+                if let next = replacingKeyLine(in: updated, section: "[style]", key: "model_path", with: styleModelPath),
+                   next != updated {
+                    updated = next
+                    changed = true
+                } else if !updated.components(separatedBy: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "[style]" }) {
+                    let sep = updated.hasSuffix("\n") ? "" : "\n"
+                    updated += "\(sep)\n[style]\nmodel_path = '\(styleModelPath)'\n"
+                    changed = true
+                }
+            }
+            if changed {
                 try writeIfUnchanged(updated)
             }
             return
@@ -164,28 +199,34 @@ enum ProductSession {
         // （コアの既定はオフ。decisions.md H-25）。設定画面で変えられる。
         // 本文が変わるのでハッシュも変わり、以前の生成物（誰も編集していないもの）は次の起動で作り直される
         body += "\n[input.fuzzy]\nenabled = true\n"
+        if let styleModelPath = styleModelPath {
+            body += "\n[style]\nmodel_path = '\(styleModelPath)'\n"
+        }
         let config = "\(generatedMarker) body=\(bodyHash(body))\n" + body
         // 内容が同じなら書かない（ユーザー辞書画面を開くたびに更新時刻を進めて reload_config を誘発しない）
         if config == existing { return }
         try writeIfUnchanged(config)
     }
 
-    /// `[conversion]` テーブルの `model = '...'` の行を差し替える。該当の行が無ければ nil
-    private static func replacingModelLine(in text: String, with modelPath: String) -> String? {
-        var inConversion = false
+    /// 指定セクション内の `<key> = '...'` の行を差し替える。該当の行が無ければ nil
+    private static func replacingKeyLine(in text: String, section: String, key: String, with value: String) -> String? {
+        var inSection = false
         var replaced = false
         var lines: [String] = []
         for line in text.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("[") {
-                inConversion = (trimmed == "[conversion]")
+                inSection = (trimmed == section)
             }
-            if inConversion, !replaced, trimmed.hasPrefix("model"), trimmed.contains("='") || trimmed.contains("= '") {
-                lines.append("model = '\(modelPath)'")
-                replaced = true
-            } else {
-                lines.append(line)
+            if inSection, !replaced, trimmed.hasPrefix(key) {
+                let rest = trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+                if rest.hasPrefix("='") || rest.hasPrefix("= '") {
+                    lines.append("\(key) = '\(value)'")
+                    replaced = true
+                    continue
+                }
             }
+            lines.append(line)
         }
         return replaced ? lines.joined(separator: "\n") : nil
     }

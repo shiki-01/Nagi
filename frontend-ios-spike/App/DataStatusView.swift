@@ -23,10 +23,14 @@ struct NagiDataSnapshot {
     var modelStatus: DataPaths.ModelStatus
     var modelFiles: [DataPaths.ModelFile]
     var usedModel: DataPaths.ModelFile?
+    var styleModelStatus: DataPaths.ModelStatus = .noContainer
+    var styleModelFiles: [DataPaths.ModelFile] = []
+    var usedStyleModel: DataPaths.ModelFile? = nil
     var hasAppGroupContainer: Bool
 
     var hasDict: Bool { dictPath != nil }
     var hasModel: Bool { !modelFiles.isEmpty }
+    var hasStyleModel: Bool { !styleModelFiles.isEmpty }
 
     static func load() -> NagiDataSnapshot {
         let store = SharedStore.shared
@@ -45,6 +49,16 @@ struct NagiDataSnapshot {
                 budgetMB: DataPaths.selectionBudgetMB(appGroupId: store.appGroupId)
             )
         }
+        let styleStatus = DataPaths.styleModelStatus(appGroupId: store.appGroupId)
+        var styleFiles: [DataPaths.ModelFile] = []
+        var usedStyle: DataPaths.ModelFile?
+        if case .found(_, let found, _) = styleStatus {
+            styleFiles = found
+            usedStyle = DataPaths.selectStyleModel(
+                from: found,
+                preferredName: DataPaths.preferredStyleModelName(appGroupId: store.appGroupId)
+            )
+        }
         return NagiDataSnapshot(
             dictPath: dictPath,
             dictSource: dictSource,
@@ -52,6 +66,9 @@ struct NagiDataSnapshot {
             modelStatus: status,
             modelFiles: files,
             usedModel: used,
+            styleModelStatus: styleStatus,
+            styleModelFiles: styleFiles,
+            usedStyleModel: usedStyle,
             hasAppGroupContainer: store.containerURL != nil
         )
     }
@@ -83,6 +100,7 @@ struct NagiDataStatusSections: View {
         Group {
             dictSection
             modelSection
+            styleModelSection
             if developer.isEnabled { memorySection }
             llmSection
         }
@@ -140,6 +158,42 @@ struct NagiDataStatusSections: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 if case .found(let dir, _, let source) = snapshot.modelStatus {
+                    statusRow("読み込み元", sourceLabel(source))
+                    pathText(dir)
+                    if source == "local" {
+                        Text("App Group が使えないため、このアプリ専用の領域に保存されています。キーボード拡張からは見えません")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+                }
+            }
+        }
+    }
+
+    private var styleModelSection: some View {
+        Section("スタイル変換モデル（任意）") {
+            if snapshot.styleModelFiles.isEmpty {
+                statusRow("状態", "なし")
+                Text("スタイル変換（Qwen2.5-1.5B-Instruct / 0.5B などの指示追従 GGUF）を使う場合は、下の「取り込み」から「スタイルモデルをインポート」で追加してください。未配置でも通常の変換動作には影響しません。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                statusRow("状態", "あり（\(snapshot.styleModelFiles.count) 個）", ok: true)
+                ForEach(snapshot.styleModelFiles, id: \.name) { file in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(file.name).font(.callout)
+                            Spacer()
+                            if file.name == snapshot.usedStyleModel?.name {
+                                Text("使用").font(.caption).foregroundColor(.green)
+                            }
+                        }
+                        Text("種類: \(DataPaths.styleModelKind(fileName: file.name)) / \(NagiFormat.bytes(file.sizeBytes))")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                if case .found(let dir, _, let source) = snapshot.styleModelStatus {
                     statusRow("読み込み元", sourceLabel(source))
                     pathText(dir)
                     if source == "local" {

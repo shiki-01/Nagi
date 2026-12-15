@@ -65,6 +65,8 @@ struct NagiIOSSettingDef {
         case list([Choice])
         /// 選択肢から複数を選ぶ（順序は選択肢の並び）。値は文字列の配列
         case multi([Choice])
+        /// 色（`#RRGGBB` の文字列。ホストアプリは ColorPicker で選ぶ）
+        case color
     }
 
     let key: String
@@ -119,6 +121,9 @@ struct NagiIOSSettingDef {
                 result.append(.string(text))
             }
             return .array(result)
+        case .color:
+            if case .string(let text)? = raw, let hex = AccentColorMath.normalizedHex(text) { return .string(hex) }
+            return defaultValue
         case .multi(let choices):
             guard case .array(let items)? = raw else { return defaultValue }
             // 知らない名前は捨て、選択肢の並びで返す。空の配列は「何も選ばない」という明示の指定
@@ -190,6 +195,10 @@ struct NagiIOSSettings: Codable, Equatable {
             key: Key.englishAutocorrect, group: "入力", label: "英字の自動修正",
             description: "英字のキーボードで、はっきりした打ち間違い（recieve → receive、i → I など）を、スペースや句読点を入れたときに直します。直した直後に ⌫ を押すと元の綴りに戻り、その綴りを覚えて次からは直しません。URL・メールアドレスの欄や、自動修正を断っている入力欄では直しません。「英字入力の予測候補」がオフのときは働きません。",
             kind: .bool, isSimple: true, defaultValue: .bool(true)),
+        NagiIOSSettingDef(
+            key: Key.autoCloseBrackets, group: "入力", label: "括弧を自動で閉じる",
+            description: "「 『 （ 【 ( を入力すると、対応する閉じ括弧も入れて、カーソルを括弧の間に置きます。入力中の文字列があるときは働きません。",
+            kind: .bool, isSimple: false, defaultValue: .bool(false)),
         NagiIOSSettingDef(
             key: Key.flickSensitivity, group: "入力", label: "フリック感度",
             description: "値が大きいほど、短い移動でフリックと判定します。",
@@ -289,8 +298,18 @@ struct NagiIOSSettings: Codable, Equatable {
             description: "確定キーや選択中の候補などの色です。",
             kind: NagiIOSSettings.choice([
                 ("blue", "ブルー"), ("green", "グリーン"), ("orange", "オレンジ"), ("pink", "ピンク"), ("gray", "グレー"),
+                ("custom", "カスタム"),
             ]),
             isSimple: true, defaultValue: .string("blue")),
+        NagiIOSSettingDef(
+            key: Key.keyboardAccentCustomHex, group: "キーボード", label: "カスタムのアクセントカラー",
+            description: "アクセントカラーを「カスタム」にしたときの色です。色の上の文字は、読みやすい白か黒に自動で切り替わります。",
+            kind: .color, isSimple: false, defaultValue: .string(AccentColorMath.defaultHex)),
+        NagiIOSSettingDef(
+            key: Key.keyboardSwitchOrder, group: "キーボード", label: "キーボードの切り替え順",
+            description: "切り替えキー（地球儀・あ/A）で順に回るキーボードと、その順番です。入っていないキーボードには切り替わりません。",
+            kind: .list(LayoutSwitchOrder.choices.map { NagiIOSSettingDef.Choice(value: $0.value, label: $0.label) }),
+            isSimple: false, defaultValue: .array(LayoutSwitchOrder.defaultOrder.map { .string($0) })),
         NagiIOSSettingDef(
             key: Key.candbarPasteButton, group: "キーボード", label: "ツールバーに「貼り付け」を出す",
             description: "ツールバーの項目に「貼り付け」を入れていても、これがオフなら出しません。クリップボードに文字があるときだけ出します。押したときだけクリップボードを読みます（iOS の貼り付け許可の確認が出ることがあります）。",
@@ -334,6 +353,21 @@ struct NagiIOSSettings: Codable, Equatable {
             kind: NagiIOSSettings.choice([("20", "20 文字"), ("40", "40 文字"), ("80", "80 文字"), ("120", "120 文字")]),
             isSimple: false, defaultValue: .string("40")),
         NagiIOSSettingDef(
+            key: Key.privacySecureFieldOff, group: "プライバシー", label: "パスワード欄で学習・文脈取得・ログを止める",
+            description: "パスワード欄・機密欄では、学習・直前の文章の取得・診断ログへの入力内容の記録を止めます。オフにすると、これらの欄でも学習・記録が行われ、入力した内容が漏れるおそれがあります。通常はオンのままにしてください。",
+            kind: .bool, isSimple: false, defaultValue: .bool(true)),
+        NagiIOSSettingDef(
+            key: Key.expReconvert, group: "実験的", label: "確定済みテキストの再変換",
+            description: "入力欄で日本語の文字列を選択すると、候補バーに「再変換」を出します。タップすると、選択した文字列を読みに戻して変換し直します（1〜64 文字、改行を含まないもの）。",
+            kind: .bool, isSimple: false, defaultValue: .bool(false)),
+        NagiIOSSettingDef(
+            key: Key.diagMaxSizeKB, group: "プライバシー", label: "診断ログの上限サイズ",
+            description: "診断ログのファイルがこの大きさを超えると、古い半分を捨てます。大きくすると長く遡れますが、ログの書き込みが重くなります。",
+            kind: NagiIOSSettings.choice(DiagLogLimit.choicesKB.map { kb in
+                (String(kb), kb >= 1024 ? "\(kb / 1024) MB" : "\(kb) KB")
+            }),
+            isSimple: false, defaultValue: .string(String(DiagLogLimit.defaultKB))),
+        NagiIOSSettingDef(
             key: Key.developerMode, group: "開発者", label: "開発者モード",
             description: "診断ログ・実機計測・動作テスト用の画面など、開発者向けの機能を表示します。通常の使い方には要りません。オフでも診断ログの記録は、TestFlight・開発用ビルドでは従来どおり既定で有効です（記録するかどうかの切り替えは、オンにすると出る「開発者」の画面でできます）。",
             kind: .bool, isSimple: false, defaultValue: .bool(false)),
@@ -370,6 +404,12 @@ struct NagiIOSSettings: Codable, Equatable {
         static let backspaceSwipe = "touch.backspace_swipe"
         static let keyboardTheme = "keyboard.theme"
         static let keyboardAccent = "keyboard.accent"
+        static let keyboardAccentCustomHex = "keyboard.accent_custom_hex"
+        static let keyboardSwitchOrder = "keyboard.switch_order"
+        static let privacySecureFieldOff = "privacy.secure_field_off"
+        static let diagMaxSizeKB = "diag.max_size_kb"
+        static let autoCloseBrackets = "input.auto_close_brackets"
+        static let expReconvert = "exp.reconvert"
         static let candbarPasteButton = "candbar.paste_button"
         static let toolbarItems = "toolbar.items"
         static let keyboardHeight = "keyboard.height"
@@ -494,6 +534,18 @@ struct NagiIOSSettings: Codable, Equatable {
     var backspaceSwipe: Bool { bool(Key.backspaceSwipe) }
     var theme: String { string(Key.keyboardTheme) }
     var accent: String { string(Key.keyboardAccent) }
+    /// 「カスタム」のアクセントカラー（`#RRGGBB`）
+    var accentCustomHex: String { string(Key.keyboardAccentCustomHex) }
+    /// 切替キーで回るキーボードの並び（空なら既定）
+    var switchOrder: [String] { stringList(Key.keyboardSwitchOrder) }
+    /// パスワード欄・機密欄で学習・文脈取得・ログを止めるか（既定オン）
+    var secureFieldOff: Bool { bool(Key.privacySecureFieldOff) }
+    /// 入力欄がパスワード欄・機密欄のとき、保護を働かせるかの最終判定
+    func isSecureInput(fieldIsSecure: Bool) -> Bool { secureFieldOff && fieldIsSecure }
+    var autoCloseBrackets: Bool { bool(Key.autoCloseBrackets) }
+    var reconvertEnabled: Bool { bool(Key.expReconvert) }
+    /// 診断ログの上限サイズ（バイト）
+    var diagMaxBytes: Int { DiagLogLimit.maxBytes(kbText: string(Key.diagMaxSizeKB)) }
     var pasteButton: Bool { bool(Key.candbarPasteButton) }
     /// ツールバーに出す項目（表示順）
     var toolbarItems: [ToolbarAction] { ToolbarLogic.actions(from: stringList(Key.toolbarItems)) }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // 設定タブ（docs/ios-settings.md）。コアの設定項目（`get_settings` の記述子）と iOS 固有の項目
 // （`Shared/IOSSettings.swift`）を、同じ見た目の汎用フォームで出す。項目ごとの知識（範囲・既定値・検証）は
@@ -36,6 +37,8 @@ struct NagiSettingRow: Identifiable {
         /// 選択肢から複数を選ぶ（種類の選択など。それぞれオン/オフ）
         case multi([Option])
         case text
+        /// 色（`#RRGGBB`。ColorPicker）
+        case color
     }
 
     let key: String
@@ -69,7 +72,7 @@ final class NagiSettingsModel: ObservableObject {
     static let clipboardGroup = "クリップボード履歴"
     static let developerGroup = "開発者"
     /// セクションの並び（無い名前は最後に、出てきた順で並ぶ）
-    private static let groupOrder = ["入力", "変換", "動作モード", "予測変換", "学習", "キーボード", "クリップボード履歴", "アップデート", "開発者"]
+    private static let groupOrder = ["入力", "変換", "動作モード", "予測変換", "学習", "キーボード", "クリップボード履歴", "プライバシー", "実験的", "アップデート", "開発者"]
     /// コアの項目のうち、iOS では出さないもの。`conversion.model` はモデルのファイルのパスで、
     /// キーボードが配置済みのモデルから自動で決める（手で書き換えると読み込めなくなる）
     private static let hiddenCoreKeys: Set<String> = ["conversion.model"]
@@ -112,6 +115,7 @@ final class NagiSettingsModel: ObservableObject {
     /// 画面を開いたときに呼ぶ。キーボードや他の操作で変わった値を読み直す
     func start() {
         ios = NagiIOSSettingsStore.load()
+        DiagLog.setMaxBytes(kbText: ios.string(NagiIOSSettings.Key.diagMaxSizeKB))
         NagiDeveloperMode.shared.update(ios.developerMode)
         layoutRows = buildLayoutRows()
         reloadCore()
@@ -237,6 +241,8 @@ final class NagiSettingsModel: ObservableObject {
                 control = .list(choices.map { NagiSettingRow.Option(value: $0.value, label: $0.label) })
             case .multi(let choices):
                 control = .multi(choices.map { NagiSettingRow.Option(value: $0.value, label: $0.label) })
+            case .color:
+                control = .color
             }
             return NagiSettingRow(
                 key: def.key, origin: .ios, group: def.group, label: def.label,
@@ -334,6 +340,15 @@ final class NagiSettingsModel: ObservableObject {
 
     func setList(_ row: NagiSettingRow, _ values: [String]) {
         if row.origin == .ios { editIOS(row.key, .array(values.map { .string($0) })) }
+    }
+
+    /// 色（`#RRGGBB`）の現在の値
+    func colorHex(_ row: NagiSettingRow) -> String {
+        row.origin == .ios ? ios.string(row.key) : AccentColorMath.defaultHex
+    }
+
+    func setColorHex(_ row: NagiSettingRow, _ hex: String) {
+        if row.origin == .ios { editIOS(row.key, .string(hex)) }
     }
 
     func textValue(_ row: NagiSettingRow) -> String {
@@ -440,6 +455,7 @@ final class NagiSettingsModel: ObservableObject {
     private func editIOS(_ key: String, _ value: NagiJSONValue?) {
         var latest = NagiIOSSettingsStore.load()
         latest.set(key, value)
+        DiagLog.setMaxBytes(kbText: latest.string(NagiIOSSettings.Key.diagMaxSizeKB))
         do {
             try NagiIOSSettingsStore.save(latest)
             iosSaveError = nil
@@ -664,6 +680,11 @@ private struct NagiSettingRowView: View {
             Text(row.description)
                 .font(.caption)
                 .foregroundColor(.secondary)
+            if row.key == NagiIOSSettings.Key.privacySecureFieldOff, !model.boolValue(row) {
+                Text("注意: パスワード欄でも学習・記録が行われます。入力した内容がログや学習データに残るおそれがあります。")
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
             if row.requiresRestart {
                 Text("キーボードを開き直すと反映されます")
                     .font(.caption)
@@ -746,6 +767,8 @@ private struct NagiSettingRowView: View {
             }
         case .text:
             NagiTextSettingRow(model: model, row: row)
+        case .color:
+            NagiColorSettingRow(model: model, row: row)
         }
     }
 }
@@ -828,6 +851,70 @@ private struct NagiTextSettingRow: View {
 
     private func commit() {
         if draft != model.textValue(row) { model.setText(row, draft) }
+    }
+}
+
+/// カスタムアクセント色（ColorPicker と `#RRGGBB` HEX 入力の併用）
+private struct NagiColorSettingRow: View {
+    @ObservedObject var model: NagiSettingsModel
+    let row: NagiSettingRow
+    @State private var hexDraft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ColorPicker(row.label, selection: Binding(
+                get: { Color(hex: model.colorHex(row)) },
+                set: {
+                    let hex = $0.hexString ?? AccentColorMath.defaultHex
+                    hexDraft = hex
+                    if hex != model.colorHex(row) { model.setColorHex(row, hex) }
+                }
+            ), supportsOpacity: false)
+            HStack {
+                Text("HEX")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                TextField("#007AFF", text: $hexDraft)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .multilineTextAlignment(.trailing)
+                    .focused($focused)
+                    .onSubmit { commitHex() }
+            }
+        }
+        .onAppear { hexDraft = model.colorHex(row) }
+        .onChange(of: focused) { isFocused in
+            if !isFocused { commitHex() }
+        }
+        .onChange(of: model.colorHex(row)) { newHex in
+            if !focused { hexDraft = newHex }
+        }
+    }
+
+    private func commitHex() {
+        if let normalized = AccentColorMath.normalizedHex(hexDraft) {
+            hexDraft = normalized
+            if normalized != model.colorHex(row) { model.setColorHex(row, normalized) }
+        } else {
+            hexDraft = model.colorHex(row)
+        }
+    }
+}
+
+/// ColorPicker と `#RRGGBB` の相互変換
+private extension Color {
+    init(hex: String) {
+        let c = AccentColorMath.rgb(hex: hex) ?? AccentColorMath.rgb(hex: AccentColorMath.defaultHex) ?? (0, 122, 255)
+        self.init(.sRGB, red: Double(c.r) / 255, green: Double(c.g) / 255, blue: Double(c.b) / 255, opacity: 1)
+    }
+
+    /// sRGB の `#RRGGBB`。変換できなければ nil
+    var hexString: String? {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return AccentColorMath.hex(r: Int((r * 255).rounded()), g: Int((g * 255).rounded()), b: Int((b * 255).rounded()))
     }
 }
 

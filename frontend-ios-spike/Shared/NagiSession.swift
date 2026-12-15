@@ -15,6 +15,10 @@ final class NagiSession {
     /// 非同期通知（LLM が同期の待ち時間を超えた分の完了、ライブ変換の結果）
     var onPreeditUpdate: ((UpdatePreeditParams) -> Void)?
     var onCandidatesUpdate: ((UpdateCandidatesParams) -> Void)?
+    /// 確定後の見直し（`retro_review`。直前に確定した文節の修正候補）
+    var onRetroReview: ((RetroReviewParams) -> Void)?
+    /// コアからの通知（`notify`。スタイル変換の失敗 `style_error` など）
+    var onNotify: ((NotifyParams) -> Void)?
 
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -112,6 +116,14 @@ final class NagiSession {
             if let box = try? decoder.decode(ParamsBox<UpdateCandidatesParams>.self, from: bytes) {
                 onCandidatesUpdate?(box.params)
             }
+        case "retro_review":
+            if let box = try? decoder.decode(ParamsBox<RetroReviewParams>.self, from: bytes) {
+                onRetroReview?(box.params)
+            }
+        case "notify":
+            if let box = try? decoder.decode(ParamsBox<NotifyParams>.self, from: bytes) {
+                onNotify?(box.params)
+            }
         default:
             break
         }
@@ -177,6 +189,17 @@ final class NagiSession {
 
     func selectCandidate(_ index: Int) -> ProcessKeyResult? {
         request("select_candidate", SelectCandidateParams(session_id: sessionId, index: UInt32(index)))
+    }
+
+    /// 確定済みのテキストを読みに戻して再変換する（`reconvert`。パラメータは `ReconvertParams` と同じ）。
+    /// 応答は `process_key` と同じ描画差分。入力内容なのでログには出さない
+    func reconvert(text: String) -> ProcessKeyResult? {
+        request("reconvert", ReconvertParams(session_id: sessionId, text: text))
+    }
+
+    /// `retro_review` の修正候補 `index` を採用する。応答の `text` が空なら何もしない
+    func acceptRetroReview(index: UInt32) -> AcceptRetroReviewResult? {
+        request("accept_retro_review", AcceptRetroReviewParams(session_id: sessionId, index: index))
     }
 
     /// 英字入力の予測候補・スペル訂正（H-146）。`word` はカーソル直前の英単語（空なら空の結果）

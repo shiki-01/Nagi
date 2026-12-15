@@ -9,10 +9,17 @@ struct ContentView: View {
     @State private var dataStatus = ""
     /// ホームのデータ状況の再読み込みの合図（取り込み・モデル選択のあとに増やす）
     @State private var dataReloadToken = 0
+    private enum ModelImportTarget {
+        case conversion, style
+    }
+
     @State private var showingDocumentPicker = false
+    @State private var importTarget: ModelImportTarget = .conversion
     @State private var copyingDict = false
     @State private var modelFiles: [DataPaths.ModelFile] = []
     @State private var selectedModelName = ""
+    @State private var styleModelFiles: [DataPaths.ModelFile] = []
+    @State private var selectedStyleModelName = ""
     @State private var allResults: [ProbeResult] = []
     @State private var showingAlert = false
     @State private var alertMessage = ""
@@ -73,6 +80,13 @@ struct ContentView: View {
                             }
                         } else {
                             Button("モデルをインポート（.gguf を選択）") {
+                                importTarget = .conversion
+                                showingDocumentPicker = true
+                            }
+                            .buttonStyle(.borderless)
+
+                            Button("スタイルモデルをインポート（.gguf を選択）") {
+                                importTarget = .style
                                 showingDocumentPicker = true
                             }
                             .buttonStyle(.borderless)
@@ -92,6 +106,21 @@ struct ContentView: View {
                                 }
                             }
                         }
+
+                        if styleModelFiles.count > 1 {
+                            Picker("スタイル変換で使うモデル", selection: Binding(
+                                get: { selectedStyleModelName },
+                                set: { name in
+                                    selectedStyleModelName = name
+                                    DataPaths.setPreferredStyleModelName(name, appGroupId: store.appGroupId)
+                                    updateDataStatus()
+                                }
+                            )) {
+                                ForEach(styleModelFiles, id: \.name) { file in
+                                    Text("\(file.name) (\(formatBytes(file.sizeBytes)))").tag(file.name)
+                                }
+                            }
+                        }
                     }
                 }
                 .navigationTitle("ホーム")
@@ -103,7 +132,7 @@ struct ContentView: View {
                     onCompletion: { result in
                         switch result {
                         case .success(let url):
-                            importModel(from: url)
+                            importModel(from: url, target: importTarget)
                         case .failure(let error):
                             alertMessage = "ファイルを選べませんでした: \(error.localizedDescription)"
                             showingAlert = true
@@ -370,6 +399,21 @@ struct ContentView: View {
             if let used = used, selectedModelName != used.name { selectedModelName = used.name }
         }
 
+        switch DataPaths.styleModelStatus(appGroupId: store.appGroupId) {
+        case .noContainer, .noModelsDir, .noGGUF:
+            status += "スタイルモデル: なし（任意）\n"
+            styleModelFiles = []
+        case .found(let dir, let files, let source):
+            let preferred = DataPaths.preferredStyleModelName(appGroupId: store.appGroupId)
+            let used = DataPaths.selectStyleModel(from: files, preferredName: preferred)
+            status += "スタイルモデル: あり (\(files.count) 個) [\(source)]\n  \(dir)\n"
+            for file in files {
+                status += "  - \(file.name) (\(formatBytes(file.sizeBytes)))\(file.name == used?.name ? " ← スタイル変換で使用" : "")\n"
+            }
+            styleModelFiles = files
+            if let used = used, selectedStyleModelName != used.name { selectedStyleModelName = used.name }
+        }
+
         dataStatus = status
         dataReloadToken += 1
     }
@@ -413,7 +457,7 @@ struct ContentView: View {
         }
     }
 
-    private func importModel(from url: URL) {
+    private func importModel(from url: URL, target: ModelImportTarget) {
         guard url.pathExtension.lowercased() == "gguf" else {
             alertMessage = "拡張子が .gguf のファイルを選んでください（選択: \(url.lastPathComponent)）"
             showingAlert = true
@@ -453,30 +497,41 @@ struct ContentView: View {
                 }
                 let size = (try? fileManager.attributesOfItem(atPath: destURL.path))?[.size] as? Int64 ?? 0
 
-                // コアは辞書が無いと LLM を読み込まないので、辞書も App Group に揃える
-                var dictNote = savedInAppGroup
+                var note = savedInAppGroup
                     ? ""
                     : "\n注意: App Group が使えないため、このアプリ専用の領域に保存しました。キーボード拡張からは見えません"
-                if fileName.hasPrefix("ggml-model") {
-                    dictNote += "\n注意: HuggingFace の既定名のままです。small と xsmall を両方置く場合は、「ファイル」アプリで zenz-v3.1-small-Q5_K_M.gguf / zenz-v3.1-xsmall-Q5_K_M.gguf に名前を変えてからインポートしてください（同名だと上書きされます）"
-                }
-                if savedInAppGroup {
-                    do {
-                        if try !DataPaths.ensureDictInAppGroup(appGroupId: appGroupId) {
-                            dictNote += "\n注意: 辞書が App Group にもバンドルにもありません。llm_load には辞書が必要です"
+                if target == .style {
+                    DataPaths.registerStyleModelName(fileName, appGroupId: appGroupId)
+                    DataPaths.setPreferredStyleModelName(fileName, appGroupId: appGroupId)
+                } else {
+                    if !DataPaths.isStyleModelFileName(fileName) {
+                        DataPaths.unregisterStyleModelName(fileName, appGroupId: appGroupId)
+                    }
+                    // コアは辞書が無いと LLM を読み込まないので、辞書も App Group に揃える
+                    if fileName.hasPrefix("ggml-model") {
+                        note += "\n注意: HuggingFace の既定名のままです。small と xsmall を両方置く場合は、「ファイル」アプリで zenz-v3.1-small-Q5_K_M.gguf / zenz-v3.1-xsmall-Q5_K_M.gguf に名前を変えてからインポートしてください（同名だと上書きされます）"
+                    }
+                    if savedInAppGroup {
+                        do {
+                            if try !DataPaths.ensureDictInAppGroup(appGroupId: appGroupId) {
+                                note += "\n注意: 辞書が App Group にもバンドルにもありません。llm_load には辞書が必要です"
+                            }
+                        } catch {
+                            note += "\n注意: 辞書の配置に失敗: \(error.localizedDescription)"
                         }
-                    } catch {
-                        dictNote += "\n注意: 辞書の配置に失敗: \(error.localizedDescription)"
                     }
                 }
 
                 DispatchQueue.main.async {
                     copyingDict = false
-                    alertMessage = "モデルをインポートしました: \(fileName) (\(formatBytes(size)))\(dictNote)"
+                    let kindLabel = target == .style ? "スタイルモデル" : "モデル"
+                    alertMessage = "\(kindLabel)をインポートしました: \(fileName) (\(formatBytes(size)))\(note)"
                     showingAlert = true
                     updateDataStatus()
-                    // 辞書をバンドルから補ったときのため（索引が無い・古ければ、なぞり入力がオンのとき作る）
-                    Task { @MainActor in GlideIndexBuilder.shared.dictionaryChanged() }
+                    if target == .conversion {
+                        // 辞書をバンドルから補ったときのため（索引が無い・古ければ、なぞり入力がオンのとき作る）
+                        Task { @MainActor in GlideIndexBuilder.shared.dictionaryChanged() }
+                    }
                 }
             } catch {
                 try? fileManager.removeItem(at: tempURL)
