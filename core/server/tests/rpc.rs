@@ -539,9 +539,14 @@ impl Proc {
     fn spawn(args: &[&str]) -> Proc {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        // 開発者の実際の学習・設定ファイルに触れないよう、プロセスごとの一時ディレクトリを使う
+        // 開発者の実際の学習・設定ファイルに触れないよう、プロセスごとの一時ディレクトリを使う。
+        // またテスト中に実ネットワークへの更新確認スレッド（ureq/WinSock）が走って Windows 終了時と競合しないよう無効化する
         let user_dir = std::env::temp_dir().join(format!("nagi-rpc-{}-{n}", std::process::id()));
         let _ = std::fs::create_dir_all(&user_dir);
+        let _ = std::fs::write(
+            user_dir.join("config.toml"),
+            "[update]\nauto_check = false\n",
+        );
         let mut child = Command::new(env!("CARGO_BIN_EXE_imserver"))
             .args(["--user-dir", user_dir.to_str().unwrap()])
             .args(args)
