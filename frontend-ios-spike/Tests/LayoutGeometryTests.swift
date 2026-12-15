@@ -127,6 +127,43 @@ final class LayoutGeometryTests: XCTestCase {
         XCTAssertEqual(snapshot?.height, 200)
     }
 
+    func testFlickAssignmentsAreSentWithoutInflatingLetterCounts() {
+        var def = qwerty()
+        // q: 上フリック `!`、t: 上フリック `5` と下フリック `ab`（2 文字なので対象外）、w: 上フリックが英字（対象外）
+        var q = textKey("q", kind: .flick)
+        q.center = FlickChar(text: "q")
+        q.up = FlickChar(text: "!")
+        var t = textKey("t", kind: .flick)
+        t.center = FlickChar(text: "t")
+        t.up = FlickChar(text: "5")
+        t.down = FlickChar(text: "ab")
+        var w = textKey("w", kind: .flick)
+        w.center = FlickChar(text: "w")
+        w.up = FlickChar(text: "x")
+        def.rows[0].keys[0] = q
+        def.rows[0].keys[4] = t
+        def.rows[0].keys[1] = w
+        let size = CGSize(width: 400, height: 200)
+        let snapshot = LayoutGeometry.snapshot(layout: def, size: size, keySpacing: 4, rowSpacing: 4)
+        let flicks = snapshot?.keys.filter { $0.id.hasPrefix("flick:") } ?? []
+        XCTAssertEqual(Set(flicks.map(\.id)), ["flick:up:q", "flick:up:t"])
+        XCTAssertEqual(flicks.first { $0.id == "flick:up:t" }?.label, "5")
+        XCTAssertEqual(flicks.first { $0.id == "flick:up:q" }?.label, "!")
+        let letters = LayoutGeometry.rects(layout: def, size: size, keySpacing: 4, rowSpacing: 4)
+        XCTAssertEqual(letters.count, 26)
+        XCTAssertFalse(letters.contains { $0.id.hasPrefix("flick:") })
+        // 矩形は元のキーと同じ
+        let tRect = letters.first { $0.label == "t" }
+        XCTAssertEqual(flicks.first { $0.id == "flick:up:t" }?.x, tRect?.x)
+        XCTAssertEqual(flicks.first { $0.id == "flick:up:t" }?.w, tRect?.w)
+        XCTAssertEqual(snapshot?.keys.count, 28)
+        // フリックが 10 個未満の英字キーを補うことはない（キー数の判定は英字キーだけ）
+        var few = KeyboardLayoutDef(id: "f", name: "f", mode: .kana, rows: [LayoutRow(height: 1, keys: [q, t])])
+        few.rows[0].keys[0].down = FlickChar(text: "1")
+        XCTAssertNil(LayoutGeometry.snapshot(layout: few, size: size, keySpacing: 4, rowSpacing: 4))
+        XCTAssertFalse(LayoutGeometry.supportsGlide(layout: few))
+    }
+
     func testSnapshotIsEquatableForDeduplication() {
         let a = LayoutGeometry.snapshot(layout: qwerty(), size: CGSize(width: 400, height: 200), keySpacing: 4, rowSpacing: 4)
         let b = LayoutGeometry.snapshot(layout: qwerty(), size: CGSize(width: 400, height: 200), keySpacing: 4, rowSpacing: 4)

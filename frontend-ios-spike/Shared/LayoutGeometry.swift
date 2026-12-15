@@ -34,14 +34,23 @@ enum LayoutGeometry {
     /// - keySpacing: キー同士の間隔、rowSpacing: 行同士の間隔（既定はどちらも設定 `keyboard.key_spacing_pt`。
     ///   レイアウトの `metrics` があればそれを優先する）
     static func rects(layout: KeyboardLayoutDef, size: CGSize, keySpacing: Double, rowSpacing: Double) -> [KeyRect] {
+        layoutRects(layout: layout, size: size, keySpacing: keySpacing, rowSpacing: rowSpacing).letters
+    }
+
+    /// 英字キーの矩形（`letters`）と、そのフリック割り当てを伝える矩形（`flicks`。規約は `flickRects`）。
+    /// 数の判定（`minLetterKeys`・`supportsGlide`）は `letters` だけで行い、`flicks` では水増ししない
+    private static func layoutRects(
+        layout: KeyboardLayoutDef, size: CGSize, keySpacing: Double, rowSpacing: Double
+    ) -> (letters: [KeyRect], flicks: [KeyRect]) {
         let width = Double(size.width)
         let height = Double(size.height)
-        guard width > 0, height > 0, !layout.rows.isEmpty else { return [] }
+        guard width > 0, height > 0, !layout.rows.isEmpty else { return ([], []) }
         let heightWeights = layout.rows.reduce(0.0) { $0 + $1.height }
-        guard heightWeights > 0 else { return [] }
+        guard heightWeights > 0 else { return ([], []) }
         let availableHeight = max(0, height - rowSpacing * Double(layout.rows.count - 1))
 
         var result: [KeyRect] = []
+        var flicks: [KeyRect] = []
         var y = 0.0
         for row in layout.rows {
             let rowHeight = availableHeight * row.height / heightWeights
@@ -53,13 +62,35 @@ enum LayoutGeometry {
                     let keyWidth = availableWidth * key.width / weights
                     if let label = letterLabel(key) {
                         result.append(KeyRect(id: key.id, label: label, x: x, y: y, w: keyWidth, h: rowHeight))
+                        flicks += flickRects(
+                            key: key, letter: label, x: x, y: y, w: keyWidth, h: rowHeight
+                        )
                     }
                     x += keyWidth + keySpacing
                 }
             }
             y += rowHeight + rowSpacing
         }
-        return result
+        return (result, flicks)
+    }
+
+    /// `flick` キーの上下左右のフリック先が非英字 1 文字（数字・記号）のとき、コアへ伝える矩形。
+    /// 規約: `id = "flick:<up|down|left|right>:<英字>"`、`label` = フリックで出る 1 文字、矩形は元のキーと同じ。
+    /// コアの `flick_letter_map` が「誤爆した文字 → 本来の英字」の復元に使う（英字でないので `letter_keys` には入らない）
+    static func flickRects(key: LayoutKeyDef, letter: String, x: Double, y: Double, w: Double, h: Double) -> [KeyRect] {
+        guard key.kind == .flick else { return [] }
+        let directions: [(String, FlickChar?)] = [
+            ("up", key.up), ("down", key.down), ("left", key.left), ("right", key.right),
+        ]
+        return directions.compactMap { dir, flick in
+            guard let text = flick?.text else { return nil }
+            let scalars = Array(text.unicodeScalars)
+            guard scalars.count == 1, let scalar = scalars.first else { return nil }
+            switch scalar.value {
+            case 0x41...0x5A, 0x61...0x7A: return nil
+            default: return KeyRect(id: "flick:\(dir):\(letter)", label: text, x: x, y: y, w: w, h: h)
+            }
+        }
     }
 
     /// グライド入力（なぞり入力）の対象にする英字キーの最小数（コアの認識器の条件。QWERTY のレイアウトだけが満たす）
@@ -79,10 +110,10 @@ enum LayoutGeometry {
     /// 絵文字・領域が空のときは nil（送らない）
     static func snapshot(layout: KeyboardLayoutDef, size: CGSize, keySpacing: Double, rowSpacing: Double) -> Snapshot? {
         guard layout.mode != .emoji else { return nil }
-        let keys = rects(layout: layout, size: size, keySpacing: keySpacing, rowSpacing: rowSpacing)
-        guard keys.count >= minLetterKeys else { return nil }
+        let (letters, flicks) = layoutRects(layout: layout, size: size, keySpacing: keySpacing, rowSpacing: rowSpacing)
+        guard letters.count >= minLetterKeys else { return nil }
         return Snapshot(
-            layoutId: layout.id, mode: "qwerty", keys: keys,
+            layoutId: layout.id, mode: "qwerty", keys: letters + flicks,
             width: Double(size.width), height: Double(size.height)
         )
     }
