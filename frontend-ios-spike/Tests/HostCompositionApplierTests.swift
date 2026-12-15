@@ -62,12 +62,29 @@ private final class TextViewHost: KeyboardHost {
     func hostDismissKeyboard() {}
 
     func hostContextBeforeInput() -> String? {
+        if let override = contextOverride { return override }
         let utf16 = Array(text.utf16)
         let end = min(textView.selectedRange.location, utf16.count)
         return String(decoding: utf16[0..<end], as: UTF16.self)
     }
 
     func hostIsSecure() -> Bool { false }
+
+    /// `textDocumentProxy.hasText` 相当。nil を返させて「取れない」を模擬できる
+    var hasTextOverride: Bool??
+    func hostHasText() -> Bool? {
+        if let override = hasTextOverride { return override }
+        return !text.isEmpty
+    }
+
+    /// `documentContextBeforeInput` を固定値にする（nil で「取れない」の模擬。未設定なら実際の本文）
+    var contextOverride: String??
+
+    /// Discord（React Native）のように、キーボードを介さずに入力欄の本文を書き換える・空にする
+    func externalReplace(with newText: String) {
+        textView.text = newText
+        textView.selectedRange = NSRange(location: newText.utf16.count, length: 0)
+    }
 }
 
 final class HostCompositionApplierTests: XCTestCase {
@@ -356,5 +373,127 @@ final class HostCompositionApplierTests: XCTestCase {
         applier.commit("今日は")
         host.textView.insertText("余分") // 想定外の本文の変化
         XCTAssertFalse(applier.verifyTail(committed: "今日は"))
+    }
+
+    // MARK: (f) 本文との食い違いの検出と破棄（Discord で送信後に入力欄が空にされる）
+
+    private func evaluate(
+        marked: String = "w", cursor: Int? = nil, before: String?, hasText: Bool?,
+        pending: Bool = false, since: TimeInterval = 10
+    ) -> HostDivergence.Verdict {
+        HostDivergence.evaluate(
+            shownMarked: marked, shownCursor: cursor ?? marked.utf16.count, before: before, hasText: hasText,
+            hasPending: pending, sinceLastOperation: since
+        )
+    }
+
+    func testDivergenceDetectsEmptiedHost() {
+        XCTAssertTrue(evaluate(before: "", hasText: false).isDiverged)
+        XCTAssertTrue(evaluate(before: nil, hasText: false).isDiverged)
+        XCTAssertTrue(evaluate(before: "", hasText: true).isDiverged)
+        XCTAssertTrue(evaluate(marked: "わたし", before: "こんにちは", hasText: true).isDiverged)
+    }
+
+    func testDivergenceConsistentCases() {
+        XCTAssertEqual(evaluate(before: "w", hasText: true), .consistent)
+        XCTAssertEqual(evaluate(before: "こんにちはw", hasText: true), .consistent)
+        // キャレットが変換中の途中なら、キャレットまでが手前の末尾になる
+        XCTAssertEqual(evaluate(marked: "きょう", cursor: 1, before: "今日き", hasText: true), .consistent)
+        // 切り詰められた短い文脈でも、変換中の末尾と一致していれば矛盾しない
+        XCTAssertEqual(evaluate(marked: "きょうはいい", before: "いい", hasText: true), .consistent)
+    }
+
+    func testDivergenceUndecidableCases() {
+        // 反映待ち・自分の操作の直後・文脈が取れない・キャレットが先頭では破棄しない
+        XCTAssertEqual(evaluate(before: "", hasText: false, pending: true), .undecidable("pending"))
+        XCTAssertEqual(evaluate(before: "", hasText: false, since: 0.05), .undecidable("grace"))
+        XCTAssertEqual(evaluate(before: nil, hasText: nil), .undecidable("before=nil"))
+        XCTAssertEqual(evaluate(before: nil, hasText: true), .undecidable("before=nil"))
+        XCTAssertEqual(evaluate(marked: "き", cursor: 0, before: "", hasText: true), .undecidable("caret at start"))
+        // 変換中が無ければ常に矛盾しない
+        XCTAssertEqual(evaluate(marked: "", before: "", hasText: false), .consistent)
+        // 猶予の境界
+        XCTAssertTrue(evaluate(before: "", hasText: false, since: HostDivergence.graceInterval).isDiverged)
+    }
+
+    private var later: Date { Date().addingTimeInterval(HostDivergence.graceInterval + 1) }
+
+    /// textDidChange 経由: 本文が外部から空にされたら applier の状態だけを破棄し、ホストには何もしない
+    func testExternalClearDiscardsApplierState() {
+        let host = TextViewHost()
+        let applier = makeApplier(host, method: .insert)
+        applier.setMarked("w", cursor: 1)
+        host.externalReplace(with: "")
+        XCTAssertTrue(applier.discardIfDiverged(trigger: "textDidChange", now: later))
+        XCTAssertEqual(applier.shownMarked, "")
+        XCTAssertEqual(host.text, "", "ホストには何も挿入しない")
+        // 次の入力は新しい変換中として入る（前の「w」が残らない）
+        applier.setMarked("あ", cursor: 1)
+        XCTAssertEqual(host.text, "あ")
+        XCTAssertEqual(applier.shownMarked, "あ")
+        // 破棄済みなので、もう一度確かめても何も起きない
+        XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
+    }
+
+    /// textDidChange が来ないケース: キー入力直前の確認でも同じく破棄される（同じ関数を直前に呼ぶ）
+    func testExternalClearDiscardedBeforeNextKeyWithoutTextDidChange() {
+        let host = TextViewHost()
+        host.externalReplace(with: "前の文")
+        let applier = makeApplier(host, method: .mark)
+        applier.setMarked("w", cursor: 1)
+        host.externalReplace(with: "")
+        host.hasTextOverride = .some(false)
+        XCTAssertTrue(applier.discardIfDiverged(trigger: "key", now: later))
+        XCTAssertEqual(applier.shownMarked, "")
+        XCTAssertEqual(host.text, "")
+    }
+
+    func testNoDiscardWhilePendingOrRightAfterOwnOperation() {
+        let host = TextViewHost()
+        let applier = HostCompositionApplier(host: host, deferResumeAfterCommit: true, verifyDelay: nil)
+        applier.commitMethod = .insert
+        applier.setMarked("きょう", cursor: 3)
+        applier.commit("今日")
+        // 確定直後の再開待ち（pending）: ホストの本文が確定した文字だけでも破棄しない
+        applier.setMarked("は", cursor: 1)
+        XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
+        spinMainQueue()
+        // 自分の操作の直後（猶予中）は、本文が空に見えても破棄しない
+        host.externalReplace(with: "")
+        XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange"))
+        XCTAssertEqual(applier.shownMarked, "は")
+    }
+
+    func testNoDiscardWhenContextUndecidable() {
+        let host = TextViewHost()
+        let applier = makeApplier(host, method: .insert)
+        applier.setMarked("w", cursor: 1)
+        host.contextOverride = .some(nil)
+        host.hasTextOverride = .some(nil)
+        XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
+        XCTAssertEqual(applier.shownMarked, "w")
+    }
+
+    func testNormalContinuousInputAndPartialCommitStayConsistent() {
+        for method in [HostCompositionApplier.CommitMethod.insert, .mark, .delete] {
+            let host = TextViewHost(initialText: "前文")
+            let applier = makeApplier(host, method: method)
+            applier.setMarked("k", cursor: 1)
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
+            applier.setMarked("きょうはいいてんき", cursor: 9)
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange", now: later))
+            // 部分確定（残りは変換中のまま）
+            applier.commit("今日は")
+            applier.setMarked("いいてんき", cursor: 5)
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later), "\(method)")
+            XCTAssertEqual(applier.shownMarked, "いいてんき")
+            XCTAssertEqual(host.text, "前文今日はいいてんき", "\(method)")
+            // 候補選択（変換中の文字列の差し替え）
+            applier.setMarked("いい天気", cursor: 4)
+            XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange", now: later))
+            applier.commit("いい天気")
+            XCTAssertEqual(host.text, "前文今日はいい天気", "\(method)")
+            XCTAssertEqual(applier.shownMarked, "")
+        }
     }
 }

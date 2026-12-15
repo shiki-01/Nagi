@@ -1347,6 +1347,9 @@ final class KeyboardModel: ObservableObject {
 
     /// ホストの入力欄が変わった（外部からの変更・カーソル移動・自分の操作の結果）
     func hostTextChanged() {
+        applier.logSnapshot("textDidChange")
+        // 外部から本文が書き換えられ・空にされたのに未確定の文字列だけが残っていれば破棄する
+        reconcileWithHost(trigger: "textDidChange")
         // 入力欄の種類が変わっていれば（同じ VC のまま別の欄へ移った場合など）、レイアウトと改行キーを反映し直す
         let traits = (host?.hostKeyboardType()?.rawValue ?? -1, host?.hostReturnKeyType()?.rawValue ?? -1)
         if let last = lastAppliedTraits, last.keyboard != traits.0 || last.returnKey != traits.1 {
@@ -1379,15 +1382,34 @@ final class KeyboardModel: ObservableObject {
     /// 新しい欄の secure 判定を含む文脈をコアへ必ず送り直す
     func hostDocumentChanged() {
         DiagLog.log("document changed")
+        applier.reset()
+        discardCompositionState(contextDelay: 0)
+        closeClipboardHistory()
+        // 新しい欄の種類に合わせてレイアウトと改行キーの表示を選び直す
+        applyInputTraits()
+    }
+
+    /// 未確定の文字列がホストの本文と食い違っている（Discord などが送信時に入力欄を空にした等）なら、
+    /// ホストには何もせず applier・コア・表示の状態を破棄する。
+    /// `textDidChange` が届かないことがあるため、キーをコアへ送る直前（`send`）でも呼ぶ
+    private func reconcileWithHost(trigger: String) {
+        guard applier.discardIfDiverged(trigger: trigger) else { return }
+        discardCompositionState(contextDelay: 0.05)
+    }
+
+    /// コア（focus_out / focus_in で入力中の状態を捨てる。ホストへの副作用は無い）と、表示の状態を初期化する。
+    /// applier の状態は呼び出し側が先に破棄しておく
+    private func discardCompositionState(contextDelay: TimeInterval) {
         toggleState = nil
         if let session = session {
             if let result = session.focusOut() { lastRevision = max(lastRevision, result.revision) }
             if let result = session.focusIn() { lastRevision = max(lastRevision, result.revision) }
         }
-        applier.reset()
         preedit = ""
         preeditParts = []
         isConverting = false
+        segmentCount = 0
+        focusIndex = nil
         candidates = []
         isNextWordCandidates = false
         isEnglishSuggestions = false
@@ -1395,11 +1417,8 @@ final class KeyboardModel: ObservableObject {
         isExpanded = false
         englishUndo = nil
         resyncEnglishBuffer()
-        closeClipboardHistory()
         lastSentContext = nil
-        scheduleContextUpdate(delay: 0)
-        // 新しい欄の種類に合わせてレイアウトと改行キーの表示を選び直す
-        applyInputTraits()
+        scheduleContextUpdate(delay: contextDelay)
     }
 
     /// 文脈の送信を予約する。連続した変更は 1 回にまとめる
@@ -1437,6 +1456,9 @@ final class KeyboardModel: ObservableObject {
             DiagLog.log("send \(label) -> no session")
             return false
         }
+        // textDidChange が来ないまま本文が空にされたケースを拾うため、キーをコアへ送る直前にも確かめる
+        applier.logSnapshot("before key \(loggedLabel(label))")
+        reconcileWithHost(trigger: "key")
         let shown = loggedLabel(label)
         guard let result = call(session) else {
             if session.lastRequestWasRPCError {

@@ -362,6 +362,10 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
         textDocumentProxy.documentContextBeforeInput
     }
 
+    func hostHasText() -> Bool? {
+        textDocumentProxy.hasText
+    }
+
     func hostContextAfterInput() -> String? {
         textDocumentProxy.documentContextAfterInput
     }
@@ -424,6 +428,7 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
         } else if lastDocumentIdentifier == nil {
             lastDocumentIdentifier = identifier
         }
+        DiagLog.log("textDidChange called current=\(current)")
         if current { model?.hostTextChanged() }
     }
 }
