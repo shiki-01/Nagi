@@ -43,7 +43,7 @@ struct NagiSettingRow: Identifiable {
 
     let key: String
     let origin: Origin
-    let group: String
+    var group: String
     let label: String
     let description: String
     let control: Control
@@ -68,11 +68,122 @@ struct NagiSettingSection: Identifiable {
 /// （`NagiEngine` / `NagiSession` はスレッドを跨いで同時に触れない）
 final class NagiSettingsModel: ObservableObject {
     private static let uiModeKey = "ui.mode"
-    private static let learningGroup = "学習"
+    static let learningGroup = "学習と辞書"
     static let clipboardGroup = "クリップボード履歴"
     static let developerGroup = "開発者"
-    /// セクションの並び（無い名前は最後に、出てきた順で並ぶ）
-    private static let groupOrder = ["入力", "変換", "動作モード", "予測変換", "学習", "キーボード", "クリップボード履歴", "プライバシー", "実験的", "アップデート", "開発者"]
+    /// セクションの並び（無い名前は最後に、出てきた順で並ぶ）。コアの記述子の `group` はデスクトップと共通なので、
+    /// iOS の設定画面では `displayGroup(for:)` で組み直して、用途ごとの画面に分ける
+    private static let groupOrder = ["かな入力", "英字入力", "タッチとキー操作", "変換", "候補と予測", "誤入力の補正", "学習と辞書", "外観とレイアウト", "クリップボード履歴", "性能とモード", "プライバシー", "アップデート", "実験的", "開発者"]
+    private static let touchKeys: Set<String> = [NagiIOSSettings.Key.flickSensitivity, NagiIOSSettings.Key.flickThresholdPt, NagiIOSSettings.Key.flickPopup, NagiIOSSettings.Key.flickHints, NagiIOSSettings.Key.flickLongPressMs, NagiIOSSettings.Key.keyRepeatDelayMs, NagiIOSSettings.Key.keyRepeatMs, NagiIOSSettings.Key.spaceSwipe, NagiIOSSettings.Key.spaceSwipeStepPt, NagiIOSSettings.Key.spaceSwipeAccel, NagiIOSSettings.Key.spaceSwipeAccelStrength, NagiIOSSettings.Key.backspaceSwipe, NagiIOSSettings.Key.keyboardHaptic, NagiIOSSettings.Key.keyboardSound]
+    private static let englishKeys: Set<String> = [NagiIOSSettings.Key.englishSuggest, NagiIOSSettings.Key.englishAutocorrect, NagiIOSSettings.Key.keepPreeditOnEnglish, "input.auto_space_alpha", "input.shift_letter"]
+    /// セクション内の行の並び（ここに無い項目は後ろに、元の順で並ぶ）
+    private static let rowOrder: [String] = [
+        // かな入力
+        NagiIOSSettings.Key.toggleInput,
+        "input.punctuation",
+        "input.dakuten_cycle",
+        "input.romaji_carryover",
+        "input.glide",
+        NagiIOSSettings.Key.autoCloseBrackets,
+        NagiIOSSettings.Key.composeNumbers,
+        NagiIOSSettings.Key.keepPreeditOnSymbols,
+        "input.show_reading",
+        "input.space_width",
+        // 英字入力
+        "input.auto_english.mode",
+        NagiIOSSettings.Key.englishSuggest,
+        NagiIOSSettings.Key.englishAutocorrect,
+        "input.english.literal_correction",
+        "input.english.learn",
+        NagiIOSSettings.Key.keepPreeditOnEnglish,
+        "input.auto_space_alpha",
+        "input.shift_letter",
+        // タッチとキー操作
+        NagiIOSSettings.Key.keyboardHaptic,
+        NagiIOSSettings.Key.keyboardSound,
+        NagiIOSSettings.Key.flickSensitivity,
+        NagiIOSSettings.Key.flickHints,
+        NagiIOSSettings.Key.flickPopup,
+        NagiIOSSettings.Key.flickThresholdPt,
+        NagiIOSSettings.Key.flickLongPressMs,
+        NagiIOSSettings.Key.spaceSwipe,
+        NagiIOSSettings.Key.spaceSwipeStepPt,
+        NagiIOSSettings.Key.spaceSwipeAccel,
+        NagiIOSSettings.Key.spaceSwipeAccelStrength,
+        NagiIOSSettings.Key.backspaceSwipe,
+        NagiIOSSettings.Key.keyRepeatDelayMs,
+        NagiIOSSettings.Key.keyRepeatMs,
+        // 外観とレイアウト
+        "keyboard.layout_kana",
+        "keyboard.layout_alpha",
+        NagiIOSSettings.Key.keyboardTheme,
+        NagiIOSSettings.Key.keyboardAccent,
+        NagiIOSSettings.Key.keyboardAccentCustomHex,
+        NagiIOSSettings.Key.keyboardHeight,
+        NagiIOSSettings.Key.keyboardHeightScale,
+        NagiIOSSettings.Key.keyboardOneHanded,
+        NagiIOSSettings.Key.keyboardOneHandedWidth,
+        NagiIOSSettings.Key.keyboardKeySpacingPt,
+        NagiIOSSettings.Key.keyboardKeyCornerPt,
+        NagiIOSSettings.Key.keyboardLayoutByField,
+        NagiIOSSettings.Key.keyboardSwitchOrder,
+        NagiIOSSettings.Key.toolbarItems,
+        NagiIOSSettings.Key.candbarPasteButton,
+        // 候補と予測
+        "predict.enabled",
+        "predict.min_chars",
+        "predict.next_word",
+        "predict.next_word_count",
+        "predict.next_word_llm",
+        "rewriter.emoji",
+        "rewriter.kaomoji",
+        "convert.calculator",
+        "convert.date_time",
+        "convert.time_zone",
+        "convert.half_width_alnum",
+        "convert.loanword.enabled",
+        "convert.symbol_position",
+        "rerank.enabled",
+        // 誤入力の補正
+        "input.fuzzy.enabled",
+        "input.fuzzy.strength",
+        "input.fuzzy.kinds",
+        "input.fuzzy.max_candidates",
+        "input.fuzzy.use_touch_coords",
+        "input.fuzzy.misspellings",
+        "input.fuzzy.personalize",
+        "input.fuzzy.retro_review",
+        // 学習と辞書
+        "learning.enabled",
+        "learning.strength",
+        "learning.forget_days",
+        "learning.max_entries",
+        "userdict.enabled",
+        "userdict.max_entries",
+        "snippet.enabled",
+    ]
+
+    /// 行が属する設定画面のセクション名
+    static func displayGroup(for row: NagiSettingRow) -> String {
+        let key = row.key
+        if touchKeys.contains(key) { return "タッチとキー操作" }
+        if englishKeys.contains(key) || key.hasPrefix("input.english.") || key.hasPrefix("input.auto_english.") { return "英字入力" }
+        if key.hasPrefix("input.fuzzy.") { return "誤入力の補正" }
+        if key == NagiIOSSettings.Key.keyboardCommitMethod { return "実験的" }
+        switch row.group {
+        case "入力": return "かな入力"
+        case "動作モード": return "性能とモード"
+        case "予測変換", "表記の候補", "候補の再ランク": return "候補と予測"
+        case "学習", "ユーザー辞書": return learningGroup
+        case "キーボード": return "外観とレイアウト"
+        default: return row.group
+        }
+    }
+
+    private static func rowRank(_ key: String) -> Int {
+        rowOrder.firstIndex(of: key) ?? rowOrder.count
+    }
+
     /// コアの項目のうち、iOS では出さないもの。`conversion.model` はモデルのファイルのパスで、
     /// キーボードが配置済みのモデルから自動で決める（手で書き換えると読み込めなくなる）
     private static let hiddenCoreKeys: Set<String> = ["conversion.model"]
@@ -182,6 +293,14 @@ final class NagiSettingsModel: ObservableObject {
     var sections: [NagiSettingSection] {
         let all = (coreRows() + iosRows() + layoutRows)
             .filter { mode == .detail || $0.isSimple }
+            .map { row -> NagiSettingRow in
+                var moved = row
+                moved.group = Self.displayGroup(for: row)
+                return moved
+            }
+            .enumerated()
+            .sorted { (Self.rowRank($0.element.key), $0.offset) < (Self.rowRank($1.element.key), $1.offset) }
+            .map { $0.element }
             // 開発者向けの項目は、開発者モードがオンのときだけ
             .filter { !$0.isDeveloper || ios.developerMode }
         var titles: [String] = []
@@ -558,8 +677,6 @@ final class NagiSettingsModel: ObservableObject {
 
 struct SettingsView<Developer: View>: View {
     @StateObject private var model = NagiSettingsModel()
-    @State private var confirmingClear = false
-    @State private var confirmingClipboardClear = false
     /// 「開発者」画面の中の、端末情報・Probes・結果の画面（開発者モードがオンのときだけ開ける）
     private let developer: Developer
 
@@ -593,42 +710,22 @@ struct SettingsView<Developer: View>: View {
                     banner(error, color: .red)
                 }
 
-                ForEach(model.sections) { section in
-                    Section(header: Text(section.title)) {
-                        ForEach(section.rows) { row in
-                            NagiSettingRowView(model: model, row: row)
-                            // なぞり入力の索引（拡張はこのファイルがあるときだけなぞり入力を受け付ける）
-                            if row.key == "input.glide" && row.origin == .core {
-                                NagiGlideIndexNote()
-                            }
-                        }
-                        if section.title == NagiSettingsModel.developerGroup && model.ios.developerMode {
-                            NavigationLink("開発者ツール（診断ログ・計測・テスト）") {
-                                NagiDeveloperView { developer }
-                            }
-                        }
-                        if section.title == NagiSettingsModel.clipboardGroup {
-                            Text("履歴はキーボードが動いている間と、このアプリが前面にある間にコピーしたものだけが残ります。iOS の制限で、キーボードもアプリも動いていない間にコピーしたものは記録できません。フルアクセスの許可が必要で、パスワード欄では取り込みも表示もしません。1 件が 1 万文字を超えるものは記録しません。履歴はこの端末内（App Group）にだけ保存し、iCloud には保存しません。内容は診断ログにも出しません。オフの間はクリップボードを読みません。")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Button("履歴をすべて削除", role: .destructive) {
-                                confirmingClipboardClear = true
-                            }
-                            .buttonStyle(.borderless)
-                            if let notice = model.clipboardNotice {
-                                Text(notice).font(.caption).foregroundColor(.secondary)
-                            }
-                        }
-                        if section.title == "学習" {
-                            Button("学習データをすべて削除", role: .destructive) {
-                                confirmingClear = true
-                            }
-                            .buttonStyle(.borderless)
-                            if let notice = model.learningNotice {
-                                Text(notice).font(.caption).foregroundColor(.secondary)
+                Section {
+                    ForEach(model.sections) { section in
+                        NavigationLink {
+                            NagiSettingSectionPage(model: model, title: section.title, developer: developer)
+                        } label: {
+                            HStack {
+                                Text(section.title)
+                                Spacer()
+                                Text("\(section.rows.count)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
                         }
                     }
+                } header: {
+                    Text("項目")
                 }
 
                 Section {
@@ -639,26 +736,6 @@ struct SettingsView<Developer: View>: View {
             }
             .navigationTitle("設定")
             .onAppear { model.start() }
-            .confirmationDialog(
-                "クリップボード履歴をすべて削除しますか？",
-                isPresented: $confirmingClipboardClear,
-                titleVisibility: .visible
-            ) {
-                Button("削除", role: .destructive) { model.clearClipboardHistory() }
-                Button("キャンセル", role: .cancel) {}
-            } message: {
-                Text("ピン留めした項目も含め、履歴がすべて消えます。元に戻せません。")
-            }
-            .confirmationDialog(
-                "学習データをすべて削除しますか？",
-                isPresented: $confirmingClear,
-                titleVisibility: .visible
-            ) {
-                Button("削除", role: .destructive) { model.clearLearning() }
-                Button("キャンセル", role: .cancel) {}
-            } message: {
-                Text("確定した変換結果の記録がすべて消えます。元に戻せません。")
-            }
         }
     }
 
@@ -667,6 +744,79 @@ struct SettingsView<Developer: View>: View {
             .font(.footnote)
             .foregroundColor(color)
     }
+}
+
+/// 設定の 1 セクション分の画面（トップの一覧から開く）。このセクションに固有の説明・削除ボタンもここで出す
+private struct NagiSettingSectionPage<Developer: View>: View {
+    @ObservedObject var model: NagiSettingsModel
+    let title: String
+    let developer: Developer
+    @State private var confirmingClear = false
+    @State private var confirmingClipboardClear = false
+
+    var body: some View {
+        List {
+            if let section = model.sections.first(where: { $0.title == title }) {
+                Section {
+                    ForEach(section.rows) { row in
+                        NagiSettingRowView(model: model, row: row)
+                        // なぞり入力の索引（拡張はこのファイルがあるときだけなぞり入力を受け付ける）
+                        if row.key == "input.glide" && row.origin == .core {
+                            NagiGlideIndexNote()
+                        }
+                    }
+                    if section.title == NagiSettingsModel.developerGroup && model.ios.developerMode {
+                        NavigationLink("開発者ツール（診断ログ・計測・テスト）") {
+                            NagiDeveloperView { developer }
+                        }
+                    }
+                    if section.title == NagiSettingsModel.clipboardGroup {
+                        Text("履歴はキーボードが動いている間と、このアプリが前面にある間にコピーしたものだけが残ります。iOS の制限で、キーボードもアプリも動いていない間にコピーしたものは記録できません。フルアクセスの許可が必要で、パスワード欄では取り込みも表示もしません。1 件が 1 万文字を超えるものは記録しません。履歴はこの端末内（App Group）にだけ保存し、iCloud には保存しません。内容は診断ログにも出しません。オフの間はクリップボードを読みません。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Button("履歴をすべて削除", role: .destructive) {
+                            confirmingClipboardClear = true
+                        }
+                        .buttonStyle(.borderless)
+                        if let notice = model.clipboardNotice {
+                            Text(notice).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    if section.title == NagiSettingsModel.learningGroup {
+                        Button("学習データをすべて削除", role: .destructive) {
+                            confirmingClear = true
+                        }
+                        .buttonStyle(.borderless)
+                        if let notice = model.learningNotice {
+                            Text(notice).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "クリップボード履歴をすべて削除しますか？",
+            isPresented: $confirmingClipboardClear,
+            titleVisibility: .visible
+        ) {
+            Button("削除", role: .destructive) { model.clearClipboardHistory() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("ピン留めした項目も含め、履歴がすべて消えます。元に戻せません。")
+        }
+        .confirmationDialog(
+            "学習データをすべて削除しますか？",
+            isPresented: $confirmingClear,
+            titleVisibility: .visible
+        ) {
+            Button("削除", role: .destructive) { model.clearLearning() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("確定した変換結果の記録がすべて消えます。元に戻せません。")
+        }
+}
 }
 
 /// 設定項目 1 行。型ごとに Toggle / Stepper / Picker / TextField で描く

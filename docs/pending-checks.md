@@ -64,6 +64,7 @@ Phase 7（H-164・H-165）: 符号付きコスト辞書（v4）での変換品�
 |---|---|---|
 | iOS: 提出前の修正（§0.1・0.2・0.4・0.5） | コード対応済み。ITMS-91053 メールが来ないことを最終確認 | `ios-release.md` §0 |
 | iOS: `/privacy`・`/support` の公開 | 済み | `ios-release.md` §2.1 |
+| iOS: 外部テスト公開の全手順 | 詳細版を作成 | `ios-external-testflight.md` |
 | iOS: Beta App Review 情報の記入（フィードバック用メール、連絡先 名・電話・メール、プライバシー URL） | **未（App Store Connect。人間が入力）** | §2.2・§2.3（英文メモ） |
 | iOS: 外部グループ作成 → ビルド追加 → Beta App Review 提出 → 公開リンク/招待 | **未** | §2.5 |
 | iOS: App Store 提出（年齢区分・カテゴリ・著作権・スクリーンショット） | **未**。未決: CC BY-SA モデルの IPA/ODR 配布の可否、公開リンクか招待制か、人数上限 | §1・§3・§5 |
