@@ -1,0 +1,63 @@
+name: Linux frontend
+
+on:
+  push:
+    paths:
+      - 'frontend-linux/**'
+      - '.github/workflows/linux-frontend.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: nagi-linux (fmt / clippy / test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend-linux
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --workspace
+      - name: build bridge (release)
+        run: cargo build --release -p nagi-linux
+
+  fcitx5:
+    name: fcitx5-nagi (build addon)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-linux/fcitx5-nagi
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ pkg-config libfcitx5core-dev libfcitx5utils-dev extra-cmake-modules
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build (compile + link nagi.so)
+        run: cmake --build build
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Install into a staging dir and check files
+        run: |
+          cmake --install build --prefix "$PWD/stage"
+          find stage -type f | sort
+          test -n "$(find stage -name nagi.so)"
+          test -n "$(find stage -path '*/addon/nagi.conf')"
+          test -n "$(find stage -path '*/inputmethod/nagi.conf')"
+          # 未解決シンボルが無いこと（Fcitx5 本体とのリンク検証）
+          ldd -r "$(find stage -name nagi.so)" 2>&1 | tee ldd.txt
+          ! grep -q "undefined symbol" ldd.txt

@@ -1,0 +1,16 @@
+[package]
+name = "nagi-linux"
+description = "Nagi Linux フロント共通基盤: XKB キー正規化・JSON-RPC クライアント・imserver 監督・stdio ブリッジ（Fcitx5 / 将来の IBus 共用）。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nagi-linux-bridge"
+path = "src/main.rs"
+
+[dependencies]
+nagi-protocol = { path = "../../core/protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
