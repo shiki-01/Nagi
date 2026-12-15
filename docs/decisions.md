@@ -2716,7 +2716,7 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **英字補助（`core/english/src/assist.rs`）**: `Assistant::flick_digit_recovery` を追加（数字 1〜2 個〈`FLICK_DIGIT_MAX_PER_WORD = 2`〉・英字 2 文字以上・末尾のみ数字でない語・混合大文字小文字は除外）。復元綴りが語彙・学習に存在する語のみ訂正・自動修正し、`5he`→`the`・`h3llo`→`hello`・`w9rk`→`work`・`5HE`→`THE` を修正する一方、`123`・`v2`・`a1`・`x86`・`mp3`・`sha256`・`http2`・`3d` は対象外とする。
 - **モバイル追従（`8112e48`）**: iOS（`frontend-ios-spike/Keyboard/TouchLogic.swift`）と Android（`frontend-android/app/src/main/kotlin/com/shiki01/nagi/EnglishAssist.kt`）の `EnglishWord.current` も、英字 2 文字以上＋数字 1〜2 文字混じり語（末尾が英字）をコアへ渡すよう追従し、単体テスト（`TouchLogicTests.swift` / `EnglishAssistTest.kt`）を追加した。
 
-### H-154. iOS: Discord での未確定文字列残留・再表示不具合の修正と診断ログ強化（2026-12-15、実装済み `d9f7f19`、CI・実機確認待ち）
+### H-154. iOS: Discord での未確定文字列残留・再表示不具合の修正と診断ログ強化（2026-12-15、実装済み `d9f7f19`、`ios-test`・TestFlight ビルド 86 通過、要実機確認）
 
 - **症状**: Discord（React Native）等で送信ボタンにより入力欄が空になっても `textDidChange` が届かないことがあり、キーボード側（applier・コア）に未確定文字列が残留して次の入力時に再表示される（例: `w` を送信したあとに `a` を打つと「わ」になる）。
 - **食い違い検出と破棄（`frontend-ios-spike/Keyboard/HostCompositionApplier.swift`）**: 純粋関数 `HostDivergence.evaluate`（`consistent` / `undecidable` / `diverged`）を追加。`textDidChange`（`KeyboardModel.hostTextChanged`）およびキー処理直前（`KeyboardModel.send`）の両方で `reconcileWithHost` → `applier.discardIfDiverged` を呼び、`diverged` 時はホストへ一切書き込まず applier・コア（`focusOut` / `focusIn`）・表示状態（`discardCompositionState`）を破棄する。
