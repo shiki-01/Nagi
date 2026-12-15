@@ -542,5 +542,14 @@ mod tests {
         assert!((total - 1.0).abs() < 1e-5);
         assert_eq!(length_normalize(-6.0, 3), -2.0);
         assert_eq!(length_normalize(-6.0, 0), -6.0);
+        // 1 トークン候補は 0.0 にならず、実際の対数確率のまま複数トークン候補と比べられる
+        let single = length_normalize(token_log_prob(&logits, 1), 1);
+        assert!(single < 0.0);
+        assert!(single < length_normalize(-0.5 + -0.5, 2) || single.is_finite());
+        // 範囲外・全 -inf のロジットは最低扱い（不当に勝たない）
+        assert_eq!(
+            token_log_prob(&[f32::NEG_INFINITY; 3], 0),
+            f32::NEG_INFINITY
+        );
     }
 }

@@ -6,6 +6,7 @@
 
 use nagi_config::RerankSection;
 use nagi_infer::{CandidateReranker, InferError, RerankRequest};
+#[cfg(any(feature = "llama", test))]
 use std::path::PathBuf;
 use std::sync::RwLock;
 

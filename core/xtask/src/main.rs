@@ -9,11 +9,13 @@ mod build_ios_xcframework;
 mod build_kana_lm;
 mod bundle_macos;
 mod bundle_windows;
+mod dict_expand;
 mod e2e;
 mod fetch_dict;
 mod fetch_english;
 mod fetch_loanword;
 mod fetch_model;
+mod finetune_export;
 mod gen_licenses;
 mod mode_icons;
 mod types;
@@ -52,6 +54,53 @@ enum Task {
         /// 出力先（既定は data/dict/nagi-glide.bin）
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+    },
+    /// 外部の語彙リストから、システム辞書に無い語だけを Mozc 互換 TSV として半自動で抽出する
+    /// （読みはひらがなへ正規化、重複は最良コスト優先、品詞が無ければ名詞 / 固有名詞を推定）
+    DictExpand {
+        /// 入力ファイル（Mozc TSV / `読み 表記 [品詞 [コスト]]` の TSV / `.csv`。複数可）
+        #[arg(long, num_args = 1.., required = true)]
+        source: Vec<std::path::PathBuf>,
+        /// 既存のシステム辞書（nagi-dict.bin）。載っている (読み, 表記) を除く
+        #[arg(long)]
+        dict: Option<std::path::PathBuf>,
+        /// 既存の追記辞書（Mozc TSV）。載っている (読み, 表記) を除く
+        #[arg(long)]
+        existing_tsv: Option<std::path::PathBuf>,
+        /// 出力先の TSV（--dry-run なら不要）
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// 品詞が無く固有名詞とも推定できない語の品詞
+        #[arg(long, default_value = "名詞")]
+        default_pos: String,
+        /// 統計だけ表示して書き出さない
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 利用者の学習データ・ユーザー辞書から fine-tune 用の JSONL を書き出す
+    /// （個人情報らしい語は既定で除外。出力は目視確認してから共有すること）
+    ExportFinetuneData {
+        /// 利用者ディレクトリ（learning.tsv・user_dict/*.tsv を読む）
+        #[arg(long)]
+        user_dir: std::path::PathBuf,
+        /// 追加の評価 TSV（Mozc の evaluation.tsv か `読み<TAB>表記`）
+        #[arg(long)]
+        eval_tsv: Option<std::path::PathBuf>,
+        /// 出力形式
+        #[arg(long, value_enum, default_value_t = finetune_export::Format::Zenz)]
+        format: finetune_export::Format,
+        /// 学習データの最小出現回数
+        #[arg(long, default_value_t = 2)]
+        min_count: u32,
+        /// メール・電話番号・長い数字列・URL を含む語を除く（`--redact-pii false` で無効化）
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        redact_pii: bool,
+        /// 出力先の JSONL（--dry-run なら不要）
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// 件数と除外の内訳だけ表示して書き出さない
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Mozc 辞書からかな文字 n-gram 言語モデルを生成する（data/dict/nagi-kana-lm.bin。
     /// 曖昧入力の補正の特徴量。無くても動く）
@@ -215,6 +264,38 @@ fn main() -> ExitCode {
         Task::FetchDict => fetch_dict::run(),
         Task::BuildDict { source } => build_dict::run(source),
         Task::BuildGlideIndex { dict, out } => build_glide_index::run(dict, out),
+        Task::DictExpand {
+            source,
+            dict,
+            existing_tsv,
+            out,
+            default_pos,
+            dry_run,
+        } => dict_expand::run(dict_expand::Options {
+            sources: source,
+            dict,
+            existing_tsv,
+            out,
+            default_pos,
+            dry_run,
+        }),
+        Task::ExportFinetuneData {
+            user_dir,
+            eval_tsv,
+            format,
+            min_count,
+            redact_pii,
+            out,
+            dry_run,
+        } => finetune_export::run(finetune_export::Options {
+            user_dir,
+            eval_tsv,
+            format,
+            min_count,
+            redact_pii,
+            out,
+            dry_run,
+        }),
         Task::BuildKanaLm {
             out,
             order,
