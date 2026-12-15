@@ -2729,3 +2729,8 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **デスクトップ標準推奨**: `Qwen2.5-1.5B-Instruct`（`Qwen/Qwen2.5-1.5B-Instruct-GGUF`、`qwen2.5-1.5b-instruct-q4_k_m.gguf`、Apache-2.0、1.04 GiB / 1,117 MB、Warm 平均 **984 ms**〈目標 `< 1.5s` 内〉・形式遵守 **5/5**）。余計な前置き・解説混入がゼロで安定。
 - **軽量推奨**: `Qwen2.5-0.5B-Instruct`（`Qwen/Qwen2.5-0.5B-Instruct-GGUF`、`qwen2.5-0.5b-instruct-q4_k_m.gguf`、Apache-2.0、468.6 MiB / 491 MB、Warm 平均 **424 ms**・形式遵守 **5/5**）。省メモリ環境・低スペック機向け。
 - **不採用モデル**: `Sarashina2.2-0.5B-Instruct`（MIT、503.7 MiB、Warm 470 ms）は形式遵守 2/5（英訳の前置き混入等）、`Sarashina2.2-1B-Instruct`（MIT、888.0 MiB、Warm 1,736 ms）は形式遵守 0/5（解説・箇条書き・英語混入）のため不採用とした。
+
+### H-156. スタイル変換モデル取得タスク（`fetch-style-model`）と Phase 6 GPU オフロード設定（`gpu_layers`）の接続（2026-12-15、実装済み `619611d`）
+
+- **`cargo xtask fetch-style-model [--preset standard|light]`**: `core/datafetch/src/model.rs` に `StyleModelPreset`（`Standard`: `qwen2.5-1.5b-instruct-q4_k_m.gguf`、`Light`: `qwen2.5-0.5b-instruct-q4_k_m.gguf`。いずれも公式 Qwen・Apache-2.0）と `fetch_style_model`（SHA-256 検証・一致時スキップ）を追加し、`xtask` から `data/models/` へ 1 コマンドで取得できるようにした。
+- **Phase 6 GPU オフロード設定（`gpu_layers`）**: `[conversion] gpu_layers`（既定 0、範囲 0〜999、詳細設定 `Desktop`）と `[style] gpu_layers`（既定 0、範囲 0〜999）を `core/config` に追加し、`core/server/src/setup.rs`（`LlamaOptions.gpu_layers`）および `core/infer/src/style.rs`（`LlamaStyleBackend` の `with_n_gpu_layers`、`ConfiguredStyleBackend::update` での変更時再作成）へ接続した（Metal / CUDA / Vulkan 対応ビルドで 99 等を指定すれば全層オフロード可能。プロトコル変更なし）。

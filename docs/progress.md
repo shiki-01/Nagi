@@ -340,8 +340,9 @@ bundle id は `com.shiki.inputmethod.Nagi`（G-37）。CI の artifact `Nagi.app
 - 結論: LLM 再採点は式を変えても辞書のみを上回らず既定オフのまま。かな LM・周辺確率も上乗せ無し
 - 未完了: フロント側の UI（強度設定・補正の振り返り・抑制語の登録・遡及再評価の置換。**抑制語管理 UI は Windows 0.1.26 / H-138 で、`retro_review` 表示・置換は Windows 0.1.30 / H-148 で実装済み〈要実機確認〉**）、実機での誤表示の確認、個人化の定数の検証、実誤りデータでの再較正
 
-## リリース・機能追加記録（2026-11-23〜12-15、H-143〜H-155）
+## リリース・機能追加記録（2026-11-23〜12-15、H-143〜H-156）
 
+- **スタイルモデル取得・Phase 6 GPU オフロード設定接続（H-156、`619611d`、2026-12-15）**: `cargo xtask fetch-style-model [--preset standard|light]`（Qwen2.5-1.5B/0.5B-Instruct GGUF の SHA-256 検証付き取得）および `[conversion] gpu_layers` / `[style] gpu_layers`（0〜999）を `setup.rs`・`LlamaStyleBackend` へ接続（プロトコル変更なし）
 - **Phase 4 スタイル変換用 GGUF モデル選定・実測比較（H-155、`a59cab3`、`docs/style-model-eval.md`、2026-12-15）**: `core/infer/examples/style_bench.rs`（`LlamaStyleBackend`、CPU、release、5 タスク）で 4 モデルを比較し、デスクトップ標準推奨を `Qwen2.5-1.5B-Instruct`（Apache-2.0、1.04 GiB、Warm 平均 984 ms・形式遵守 5/5）、軽量推奨を `Qwen2.5-0.5B-Instruct`（Apache-2.0、468.6 MiB、Warm 平均 424 ms・形式遵守 5/5）に選定（`Sarashina2.2-0.5B/1B-Instruct` は形式遵守 2/5・0/5 のため不採用）
 - **iOS Discord 未確定文字列残留の修正と診断ログ強化（H-154、`d9f7f19`、2026-12-15）**: `HostCompositionApplier.swift` に純粋関数 `HostDivergence.evaluate` を追加し、`textDidChange` とキー処理直前（`send()`）で `discardIfDiverged` により食い違いを検出したらホストへ書かずに applier・コア（`focusOut`/`focusIn`）・表示状態を破棄（`pending`・自己操作後 0.4 秒以内・`before == nil`・キャレット先頭は破棄しない、`hasText == false` は確実に破棄）。`DiagLog` に `logSnapshot`・`textDidChange called` を追加し、`HostCompositionApplierTests.swift` にテスト 8 件を追加（CI・実機確認待ち）
 - **QWERTY 上段上フリック数字誤爆の誤字訂正（H-153、`3fbee1f`・`8112e48`、2026-12-15）**: `core/romaji` に `top_row_letter_for_digit`・`Composer::flick_digit_recovered_reading`、`core/engine` に `flick_digit_fuzzy_items`（最大 3 件の `fuzzy` 候補混合と `start_converting_fuzzy` 対応）、`core/english` に `flick_digit_recovery`（`5he`→`the`・`h3llo`→`hello`・`w9rk`→`work` 訂正/自動修正、`123`/`v2`/`mp3`/`3d` 等は除外）を追加し、iOS（`TouchLogic.swift`）・Android（`EnglishAssist.kt`）の `EnglishWord.current` も追従＋テスト追加
