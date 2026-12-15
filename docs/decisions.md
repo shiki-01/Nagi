@@ -2707,3 +2707,25 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 
 - **RPC ラッパー追加**: `frontend-macos/Sources/NagiClient/EngineSupervisor.swift` へキー割当 6 種・ユーザー辞書 5 種・学習統計/抑制語 4 種・バックアップ 2 種の RPC ラッパーを追加。
 - **状態モデルと 4 タブ設定画面**: SwiftUI 非依存の状態モデル 3 種（`KeymapSettingsState` / `UserDictSettingsState` / `LearningSettingsState`）＋XCTest と、4 タブ（一般・キー割当・ユーザー辞書・学習と抑制語）の `TabView` 設定画面（680×560、iOS 専用設定を一般タブから除外）を実装。CI `macos-frontend.yml` で実コンパイル・テスト予定。
+
+### H-153. QWERTY 上段上フリック数字誤爆の誤字訂正（2026-12-15、ユーザー依頼・実装済み `3fbee1f`・`8112e48`）
+
+- **背景**: モバイル QWERTY キーボードで上段（`q`〜`p`）を上方向へフリックして数字を入力する操作で、意図せず数字が混ざる誤爆（例: `5oukyou`、`5he`、`h3llo`、`w9rk`）が起きる。
+- **ローマ字復元（`core/romaji/src/lib.rs`）**: `top_row_letter_for_digit`（`1`→`q`、`2`→`w`、…、`0`→`p`）と `Composer::flick_digit_recovered_reading` を追加。保留なし・非 literal モード・数字 1〜3 個（`FLICK_DIGIT_MAX = 3`）・非数字打鍵が数字以上・元の打鍵列の再打鍵（`replay`）が現在のバッファ文字列と一致・変換後が 1 文字以上の完全ひらがな（`ぁ`〜`ん` と `ー`、未確定ローマ字や英字・数字が残らない）のときだけ復元読みを返す（`123`・`2026nen`・`5nin` 等は対象外）。
+- **エンジン統合（`core/engine/src/engine.rs`）**: `flick_digit_fuzzy_items` を追加し、`fuzzy_input` 有効時に入力中サジェストの `fuzzy` 候補（最大 `FLICK_DIGIT_ITEMS = 3` 件、元の打鍵は先頭に保持）として混ぜ、Space 変換（`start_converting_fuzzy`）にも対応した。
+- **英字補助（`core/english/src/assist.rs`）**: `Assistant::flick_digit_recovery` を追加（数字 1〜2 個〈`FLICK_DIGIT_MAX_PER_WORD = 2`〉・英字 2 文字以上・末尾のみ数字でない語・混合大文字小文字は除外）。復元綴りが語彙・学習に存在する語のみ訂正・自動修正し、`5he`→`the`・`h3llo`→`hello`・`w9rk`→`work`・`5HE`→`THE` を修正する一方、`123`・`v2`・`a1`・`x86`・`mp3`・`sha256`・`http2`・`3d` は対象外とする。
+- **モバイル追従（`8112e48`）**: iOS（`frontend-ios-spike/Keyboard/TouchLogic.swift`）と Android（`frontend-android/app/src/main/kotlin/com/shiki01/nagi/EnglishAssist.kt`）の `EnglishWord.current` も、英字 2 文字以上＋数字 1〜2 文字混じり語（末尾が英字）をコアへ渡すよう追従し、単体テスト（`TouchLogicTests.swift` / `EnglishAssistTest.kt`）を追加した。
+
+### H-154. iOS: Discord での未確定文字列残留・再表示不具合の修正と診断ログ強化（2026-12-15、実装済み `d9f7f19`、CI・実機確認待ち）
+
+- **症状**: Discord（React Native）等で送信ボタンにより入力欄が空になっても `textDidChange` が届かないことがあり、キーボード側（applier・コア）に未確定文字列が残留して次の入力時に再表示される（例: `w` を送信したあとに `a` を打つと「わ」になる）。
+- **食い違い検出と破棄（`frontend-ios-spike/Keyboard/HostCompositionApplier.swift`）**: 純粋関数 `HostDivergence.evaluate`（`consistent` / `undecidable` / `diverged`）を追加。`textDidChange`（`KeyboardModel.hostTextChanged`）およびキー処理直前（`KeyboardModel.send`）の両方で `reconcileWithHost` → `applier.discardIfDiverged` を呼び、`diverged` 時はホストへ一切書き込まず applier・コア（`focusOut` / `focusIn`）・表示状態（`discardCompositionState`）を破棄する。
+- **誤判定防止ガード**: `pending` あり（`hasPending`）、自己操作から 0.4 秒以内（`HostDivergence.graceInterval = 0.4`）、`before == nil`、キャレット先頭（`cursor == 0`）では破棄しない（`undecidable`）。`hasText == false`（`KeyboardHost.hostHasText()`）や `before` 不一致時は確実に破棄する（`diverged`）。
+- **診断ログ強化とテスト**: `HostCompositionApplier.logSnapshot` を追加して `DiagLog` へ `commit_method`（`insert` / `mark` / `delete`）・`shownMarked`・`pending`・`hasText`・`before` 末尾・直近確定情報（`lastCommitInfo`）を記録し（パスワード欄は長さのみ）、`KeyboardViewController.textDidChange` で呼び出し有無（`textDidChange called current=...`）を記録する。`frontend-ios-spike/Tests/HostCompositionApplierTests.swift` にテスト 8 件を追加。
+
+### H-155. Phase 4 スタイル変換用 GGUF モデルの選定・実測比較（2026-12-15、実測完了 `a59cab3`、`docs/style-model-eval.md`）
+
+- **ベンチ追加（`core/infer/examples/style_bench.rs`）**: `LlamaStyleBackend`（CPU 推論、release ビルド、`max_tokens = 128`、5 タスク: 敬語化(短文) / 敬語化(依頼) / カジュアル化 / 簡潔化 / 英訳）で Apache-2.0 / MIT の 4 モデルを実測比較した（Gemma 3 系は独自利用規約のため対象外）。
+- **デスクトップ標準推奨**: `Qwen2.5-1.5B-Instruct`（`Qwen/Qwen2.5-1.5B-Instruct-GGUF`、`qwen2.5-1.5b-instruct-q4_k_m.gguf`、Apache-2.0、1.04 GiB / 1,117 MB、Warm 平均 **984 ms**〈目標 `< 1.5s` 内〉・形式遵守 **5/5**）。余計な前置き・解説混入がゼロで安定。
+- **軽量推奨**: `Qwen2.5-0.5B-Instruct`（`Qwen/Qwen2.5-0.5B-Instruct-GGUF`、`qwen2.5-0.5b-instruct-q4_k_m.gguf`、Apache-2.0、468.6 MiB / 491 MB、Warm 平均 **424 ms**・形式遵守 **5/5**）。省メモリ環境・低スペック機向け。
+- **不採用モデル**: `Sarashina2.2-0.5B-Instruct`（MIT、503.7 MiB、Warm 470 ms）は形式遵守 2/5（英訳の前置き混入等）、`Sarashina2.2-1B-Instruct`（MIT、888.0 MiB、Warm 1,736 ms）は形式遵守 0/5（解説・箇条書き・英語混入）のため不採用とした。
