@@ -44,10 +44,10 @@ fn index_with_distractors() -> (GlideIndex, Vec<(String, u16)>) {
     let words = words();
     let mut rng = Rng::new(99);
     let fakes = distractors(4000, &mut rng);
-    let all: Vec<(&str, u16)> = words
+    let all: Vec<(&str, i32)> = words
         .iter()
         .chain(&fakes)
-        .map(|(r, c)| (r.as_str(), *c))
+        .map(|(r, c)| (r.as_str(), i32::from(*c)))
         .collect();
     (GlideIndex::from_readings(all), words)
 }

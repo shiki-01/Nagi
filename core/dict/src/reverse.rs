@@ -133,7 +133,7 @@ impl Dictionary {
                     let idx = *idx as usize;
                     let lid = self.lid_of(idx);
                     let rid = self.rid_of(idx);
-                    let word_cost = i32::from(self.cost_of(idx));
+                    let word_cost = self.cost_of(idx);
                     let (pc, prev) = best_pred(lid);
                     let node_idx = nodes.len();
                     let total = pc + word_cost;

@@ -120,7 +120,7 @@ pub struct GlideMatch {
     /// 位置距離（キー単位の平均距離）
     pub location: f32,
     /// 語コスト
-    pub cost: u16,
+    pub cost: i16,
 }
 
 /// 1 回の認識の内訳（評価・チューニング用）

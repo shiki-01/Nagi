@@ -10,7 +10,7 @@
 //! "NAGIGLID" (8B) | version u32
 //! セクション × 3（それぞれ len u64 + 本体）:
 //!   1. buckets  u32 × (26 × 26 + 1)  箱 b の項目 = 項目 buckets[b]..buckets[b+1]（b = 先頭キー × 26 + 末尾キー）
-//!   2. records  12B × 項目数          項目: rd_off u32 | path_off u32 | cost u16 | rd_len u8 | path_len u8
+//!   2. records  12B × 項目数          項目: rd_off u32 | path_off u32 | cost i16 | rd_len u8 | path_len u8
 //!                                     rd_off = 読みの UTF-8 の位置（reading_pool 内）、rd_len = そのバイト数、
 //!                                     path_off = キー経路の位置（path_pool 内）、path_len = キー数、
 //!                                     cost = 語コスト（小さいほど出やすい。Mozc 辞書の尺度）
@@ -107,7 +107,7 @@ pub struct IndexBuilder {
     /// キー経路の pool
     paths: Vec<u8>,
     /// (箱, 読みの位置, 読みの長さ, 経路の位置, 経路のキー数, コスト)
-    entries: Vec<(u16, u32, u8, u32, u8, u16)>,
+    entries: Vec<(u16, u32, u8, u32, u8, i16)>,
     /// 読み → 読みの pool 上の位置（箱が複数でも pool を共有するための一時表）
     seen: HashMap<String, u32>,
 }
@@ -120,7 +120,7 @@ impl IndexBuilder {
 
     /// 読みを足す。キー経路にできない読み（ひらがな以外を含む・キーが 2 つ未満・長すぎる）は足さない。
     /// 足したら `true`
-    pub fn add(&mut self, reading: &str, cost: u16) -> bool {
+    pub fn add(&mut self, reading: &str, cost: i32) -> bool {
         if reading.len() > MAX_READING_BYTES {
             return false;
         }
@@ -154,7 +154,8 @@ impl IndexBuilder {
                 reading.len() as u8,
                 off,
                 path.keys.len().min(255) as u8,
-                cost,
+                // 辞書の語コストは負もありうる（version 4）。索引は i16 で持ち、範囲外だけ飽和する
+                cost.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
             ));
         }
         true
@@ -262,7 +263,7 @@ impl GlideIndex {
     }
 
     /// `(読み, コスト)` の列から索引を作る（メモリ上。テスト・評価用）
-    pub fn from_readings<'a>(readings: impl IntoIterator<Item = (&'a str, u16)>) -> GlideIndex {
+    pub fn from_readings<'a>(readings: impl IntoIterator<Item = (&'a str, i32)>) -> GlideIndex {
         let mut b = IndexBuilder::new();
         for (r, c) in readings {
             b.add(r, c);
@@ -408,9 +409,9 @@ impl GlideIndex {
     }
 
     /// 項目の語コスト
-    pub fn cost(&self, entry: usize) -> u16 {
+    pub fn cost(&self, entry: usize) -> i16 {
         let r = self.record(entry);
-        u16::from_le_bytes([r[8], r[9]])
+        i16::from_le_bytes([r[8], r[9]])
     }
 }
 

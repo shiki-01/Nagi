@@ -153,7 +153,7 @@ impl Dictionary {
                                 self.lid_of(idx),
                                 self.rid_of(idx),
                                 self.pos_id_of(idx),
-                                i32::from(self.cost_of(idx)),
+                                self.cost_of(idx),
                             ));
                         }
                     }

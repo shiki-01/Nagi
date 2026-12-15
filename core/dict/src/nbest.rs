@@ -76,7 +76,7 @@ impl Dictionary {
                 for idx in self.group_range(group) {
                     let lid = self.lid_of(idx);
                     let rid = self.rid_of(idx);
-                    let word_cost = i32::from(self.cost_of(idx));
+                    let word_cost = self.cost_of(idx);
                     push_n_best_edge(
                         &preds,
                         lid,

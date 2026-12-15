@@ -9,12 +9,13 @@
 //!   2. group_offsets u32 × (グループ数 + 1)   グループ g の語 = entries[offsets[g]..offsets[g+1]]
 //!   3. lids          u16 × 語数
 //!   4. rids          u16 × 語数
-//!   5. costs         u16 × 語数
+//!   5. costs         語コスト × 語数（version 4 以降は i16、version 2/3 は u16）
 //!   6. surf_offsets  u32 × (語数 + 1)         表記文字列プール上のバイト位置
 //!   7. surf_pool     UTF-8
 //!   8. pos_defs      UTF-8（品詞文字列を '\n' 区切り。行番号 = 品詞 ID。行数は連接コスト表の
 //!                    次元 N とは独立。conn_n は 9. の長さから復元する）
-//!   9. conn          u16 × (N × N)            conn[rid_prev * N + lid_next]
+//!   9. conn          連接コスト × (N × N)（version 4 以降は i16、version 2/3 は u16）
+//!                                              conn[rid_prev * N + lid_next]
 //!  10. pos_ids       u16 × 語数                品詞 ID（`pos_defs` の行番号への参照。連接コスト
 //!                                              ID（lid/rid）とは独立。Mozc 辞書では pos_id = lid）
 //!  11. segmenter    圧縮済み文節境界表（`segmenter.rs`。無ければ空。version 3 で追加）
@@ -39,7 +40,10 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 const MAGIC: &[u8; 8] = b"NAGIDICT";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
+/// 語コスト・連接コストが符号付き `i16` になる最初のバージョン（それ以前は符号なし `u16`。
+/// 2 バイト幅・並びは同じなので、読み出し時に符号の解釈だけを切り替える）
+const SIGNED_COST_VERSION: u32 = 4;
 /// 読み込める最小のバージョン（version 2 にはセクション 11 が無い）
 const MIN_VERSION: u32 = 2;
 const SECTION_COUNT: usize = 11;
@@ -56,7 +60,7 @@ pub struct Entry {
     /// 品詞 ID（`pos_defs` の行番号への参照。連接コスト ID（lid/rid）とは独立）
     pub pos_id: u16,
     /// 語コスト（小さいほど出やすい）
-    pub cost: u16,
+    pub cost: i32,
 }
 
 /// 未知語（辞書に無い文字）に使う品詞 ID
@@ -111,6 +115,8 @@ pub struct Dictionary {
     surf_offsets: Range<usize>,
     surf_pool: Range<usize>,
     conn: Range<usize>,
+    /// 語コスト・連接コストを符号付き `i16`（version 4 以降）として読むか、符号なし `u16`（version 2/3）か
+    signed_costs: bool,
     pos_ids: Range<usize>,
     n_entries: usize,
     n_groups: usize,
@@ -152,11 +158,11 @@ pub(crate) struct RawParts {
     pub group_offsets: Vec<u32>,
     pub lids: Vec<u16>,
     pub rids: Vec<u16>,
-    pub costs: Vec<u16>,
+    pub costs: Vec<i16>,
     pub surf_offsets: Vec<u32>,
     pub surf_pool: String,
     pub pos_defs: Vec<String>,
-    pub conn: Vec<u16>,
+    pub conn: Vec<i16>,
     pub conn_n: usize,
     pub pos_ids: Vec<u16>,
     pub segmenter: Option<SegmenterTable>,
@@ -182,6 +188,10 @@ fn find_fallback(pos_defs: &[String]) -> FallbackIds {
 }
 
 fn u16s_to_bytes(v: &[u16]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn i16s_to_bytes(v: &[i16]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
@@ -277,11 +287,11 @@ impl Dictionary {
             u32s_to_bytes(&p.group_offsets),
             u16s_to_bytes(&p.lids),
             u16s_to_bytes(&p.rids),
-            u16s_to_bytes(&p.costs),
+            i16s_to_bytes(&p.costs),
             u32s_to_bytes(&p.surf_offsets),
             p.surf_pool.into_bytes(),
             p.pos_defs.join("\n").into_bytes(),
-            u16s_to_bytes(&p.conn),
+            i16s_to_bytes(&p.conn),
             u16s_to_bytes(&p.pos_ids),
             p.segmenter
                 .as_ref()
@@ -326,6 +336,9 @@ impl Dictionary {
             pos_ids,
             segmenter,
         ] = parse_sections(bytes)?;
+        // parse_sections がマジックとバージョンを検査済み（ヘッダは 8B マジック + u32 バージョン）
+        let signed_costs =
+            u32::from_le_bytes(bytes[8..12].try_into().expect("4 バイト")) >= SIGNED_COST_VERSION;
 
         let multiple = |section: &Range<usize>, size: usize, what: &str| {
             if section.len() % size == 0 {
@@ -399,6 +412,7 @@ impl Dictionary {
             surf_offsets,
             surf_pool,
             conn,
+            signed_costs,
             pos_ids,
             n_entries,
             n_groups: n_group_offsets.saturating_sub(1),
@@ -466,8 +480,18 @@ impl Dictionary {
         u16_at(self.backing.as_slice(), &self.rids, index)
     }
 
-    pub(crate) fn cost_of(&self, index: usize) -> u16 {
-        u16_at(self.backing.as_slice(), &self.costs, index)
+    pub(crate) fn cost_of(&self, index: usize) -> i32 {
+        self.cost_at(&self.costs, index)
+    }
+
+    /// コスト配列（語コスト・連接コスト）の `index` 番目。version 4 以降は `i16`、それ以前は `u16`
+    fn cost_at(&self, section: &Range<usize>, index: usize) -> i32 {
+        let raw = u16_at(self.backing.as_slice(), section, index);
+        if self.signed_costs {
+            i32::from(raw as i16)
+        } else {
+            i32::from(raw)
+        }
     }
 
     pub(crate) fn pos_id_of(&self, index: usize) -> u16 {
@@ -476,11 +500,7 @@ impl Dictionary {
 
     /// 連接コスト（前の語の右 ID, 次の語の左 ID）
     pub(crate) fn connection(&self, rid: u16, lid: u16) -> i32 {
-        i32::from(u16_at(
-            self.backing.as_slice(),
-            &self.conn,
-            rid as usize * self.conn_n + lid as usize,
-        ))
+        self.cost_at(&self.conn, rid as usize * self.conn_n + lid as usize)
     }
 
     pub(crate) fn pos_of(&self, id: u16) -> Pos {
@@ -539,7 +559,7 @@ impl Dictionary {
     /// すべての読みを読み（UTF-8 のバイト順）の昇順に列挙し、各読みの最良（最小）の語コストとともに
     /// `f` に渡す。グライド入力の索引（`nagi-glide`）の構築など、辞書全体を 1 回舐める用途向け。
     /// 語の一覧や読みの `String` は作らない
-    pub fn for_each_reading(&self, mut f: impl FnMut(&str, u16)) {
+    pub fn for_each_reading(&self, mut f: impl FnMut(&str, i32)) {
         use fst::{IntoStreamer, Streamer};
         let mut stream = self.trie.stream().into_stream();
         while let Some((key, group)) = stream.next() {

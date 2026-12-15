@@ -10,10 +10,6 @@ use fst::MapBuilder;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// SudachiDict の語コスト（`add_sudachi_csv`）を Dictionary の u16 コストへ変換する際のオフセット。
-/// SudachiDict のコストは概ね -15000〜32767 の範囲（頻度が高いほど低コスト、負値もある）。
-const SUDACHI_COST_OFFSET: i32 = 20000;
-
 /// 連接コストのソース側の並び（`connection_single_column.txt` の行の並び順）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionLayout {
@@ -29,7 +25,7 @@ struct RawEntry {
     lid: u16,
     rid: u16,
     pos_id: u16,
-    cost: u16,
+    cost: i16,
 }
 
 /// 辞書ビルダ
@@ -39,7 +35,7 @@ pub struct DictionaryBuilder {
     pos_defs: Vec<String>,
     /// `pos_defs` の逆引き（品詞文字列 → ID）。`intern_pos` で品詞文字列を重複なく登録するために使う
     pos_def_index: HashMap<String, u16>,
-    conn: Vec<u16>,
+    conn: Vec<i16>,
     conn_n: usize,
     /// `segmenter.def` の規則（`build` で `pos_defs` に対して表にコンパイルする）
     segmenter_rules: Option<Vec<Rule>>,
@@ -59,7 +55,7 @@ impl DictionaryBuilder {
         lid: u16,
         rid: u16,
         pos_id: u16,
-        cost: u16,
+        cost: i16,
     ) {
         self.entries.push(RawEntry {
             reading: reading.to_string(),
@@ -100,21 +96,28 @@ impl DictionaryBuilder {
                 lid,
                 num(cols[2], "右ID")?,
                 lid,
-                num(cols[3], "コスト")?,
+                // Mozc 辞書の語コストは 0〜約 18000。i16 に収まらない値は黙って丸めずエラーにする
+                cols[3].parse::<i16>().map_err(|_| {
+                    DictError::parse(
+                        name,
+                        i + 1,
+                        format!("コストが i16 の数値でありません: {:?}", cols[3]),
+                    )
+                })?,
             );
         }
         Ok(())
     }
 
     /// 追加済みの語を `(読み, 左ID, 右ID, コスト)` で列挙する（かな言語モデルの学習用）
-    pub fn training_entries(&self) -> impl Iterator<Item = (&str, u16, u16, u16)> + '_ {
+    pub fn training_entries(&self) -> impl Iterator<Item = (&str, u16, u16, i16)> + '_ {
         self.entries
             .iter()
             .map(|e| (e.reading.as_str(), e.lid, e.rid, e.cost))
     }
 
     /// 連接コスト（前の語の右ID → 次の語の左ID）。表が無い・範囲外は 0
-    pub fn connection_cost(&self, rid_prev: u16, lid_next: u16) -> u16 {
+    pub fn connection_cost(&self, rid_prev: u16, lid_next: u16) -> i16 {
         let n = self.conn_n;
         let (r, l) = (usize::from(rid_prev), usize::from(lid_next));
         if r < n && l < n {
@@ -181,7 +184,7 @@ impl DictionaryBuilder {
                     format!("コストが数値でありません: {line:?}"),
                 )
             })?;
-            source.push(v.clamp(0, i32::from(u16::MAX)) as u16);
+            source.push(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
         }
         if source.len() != n * n {
             return Err(DictError::Build(format!(
@@ -192,7 +195,7 @@ impl DictionaryBuilder {
         self.conn = match layout {
             ConnectionLayout::RidMajor => source,
             ConnectionLayout::LidMajor => {
-                let mut t = vec![0u16; n * n];
+                let mut t = vec![0i16; n * n];
                 for lid in 0..n {
                     for rid in 0..n {
                         t[rid * n + lid] = source[lid * n + rid];
@@ -206,7 +209,7 @@ impl DictionaryBuilder {
     }
 
     /// 連接コストを直接設定する（`conn[rid_prev * n + lid_next]`）
-    pub fn set_connection(&mut self, n: usize, costs: Vec<u16>) {
+    pub fn set_connection(&mut self, n: usize, costs: Vec<i16>) {
         self.conn_n = n;
         self.conn = costs;
     }
@@ -273,10 +276,10 @@ impl DictionaryBuilder {
                 DictError::parse(name, i + 1, format!("RightId が範囲外です: {rid_i}"))
             })?;
             let cost_i = parse_i32(cols[3], "Cost")?;
-            // SudachiDict の語コストは負の値（高頻度語ほど低コスト、-15000 程度まで）を含むが、
-            // Dictionary のコストは u16（0 以上）前提なので SUDACHI_COST_OFFSET を加えてシフトする。
-            // 0 クランプのままだと負コストの語が軒並み同一コスト 0 に潰れ、優先順位が失われる。
-            let cost = (cost_i + SUDACHI_COST_OFFSET).clamp(0, i32::from(u16::MAX)) as u16;
+            // SudachiDict の語コストは負の値（高頻度語ほど低コスト）を含む。Dictionary のコストは
+            // 符号付き i16（version 4）なので、正負ともそのまま保存する（範囲外だけ飽和）。
+            // 正のオフセットを足すと文節数に比例したバイアスが乗り、分割が不利になる。
+            let cost = cost_i.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             // NormalizedForm（表記の正規化。カタカナ異表記・旧字体などを標準表記に統一したもの）を
             // Headword より優先する。空なら Headword、それも空なら IndexForm を使う。
             let surface = if !cols[12].is_empty() {
@@ -332,12 +335,10 @@ impl DictionaryBuilder {
             )));
         }
         let n = lid_size;
-        // MeCab/Sudachi 系の連接コストは負の値を広く使う（Mozc 側は別関数
-        // `set_connection_single_column_text` を使うのでここでは影響しない）。u16 へ詰める前に
-        // 最小値を求め、負であれば全体を非負にシフトするオフセットを足す（相対順序は保たれる）。
-        let mut raw = vec![0i32; n * n];
+        // MeCab/Sudachi 系の連接コストは負の値を広く使う。符号付き i16 でそのまま保存する
+        // （範囲外だけ飽和。シフトすると語コストとの相対関係が崩れる）。
+        let mut raw = vec![0i16; n * n];
         let mut count = 0usize;
-        let mut min_cost = 0i32;
         for (i, line) in lines.enumerate() {
             let line = line.trim_end_matches('\r');
             if line.is_empty() {
@@ -363,8 +364,7 @@ impl DictionaryBuilder {
                     format!("ID が範囲外です: rid={rid}, lid={lid}, n={n}"),
                 ));
             }
-            raw[rid * n + lid] = cost;
-            min_cost = min_cost.min(cost);
+            raw[rid * n + lid] = cost.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             count += 1;
         }
         if count != n * n {
@@ -372,11 +372,7 @@ impl DictionaryBuilder {
                 "連接コストの件数が N×N と一致しません（N={n}、実際 {count}）"
             )));
         }
-        let offset = if min_cost < 0 { -min_cost } else { 0 };
-        self.conn = raw
-            .into_iter()
-            .map(|c| (c + offset).clamp(0, i32::from(u16::MAX)) as u16)
-            .collect();
+        self.conn = raw;
         self.conn_n = n;
         Ok(())
     }

@@ -168,7 +168,7 @@ fn main() {
     let rss_after_load = rss_kb();
 
     // 対象の読み（コスト付き）
-    let mut targets: Vec<(String, u16)> = Vec::new();
+    let mut targets: Vec<(String, i32)> = Vec::new();
     dict.for_each_reading(|r, c| {
         if key_path(r, Style::Canon).is_some() {
             targets.push((r.to_string(), c));

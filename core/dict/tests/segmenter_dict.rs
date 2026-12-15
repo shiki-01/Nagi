@@ -63,11 +63,11 @@ fn v3_round_trip_keeps_segmenter() {
 
 #[test]
 fn version2_dictionary_still_loads_without_segmenter() {
-    // セグメンタ無しの v3 → 末尾の空セクション（長さ 8 バイト）を落として version を 2 に戻す
+    // セグメンタ無しの v4 → 末尾の空セクション（長さ 8 バイト）を落として version を 2 に戻す
     // と、v2 のファイルと同じバイト列になる
-    let v3 = build(None).to_bytes();
-    assert_eq!(&v3[8..12], &3u32.to_le_bytes());
-    let mut v2 = v3[..v3.len() - 8].to_vec();
+    let v4 = build(None).to_bytes();
+    assert_eq!(&v4[8..12], &4u32.to_le_bytes());
+    let mut v2 = v4[..v4.len() - 8].to_vec();
     v2[8..12].copy_from_slice(&2u32.to_le_bytes());
 
     let loaded = Dictionary::from_bytes(&v2).unwrap();
@@ -85,7 +85,7 @@ fn version2_dictionary_still_loads_without_segmenter() {
 #[test]
 fn unsupported_versions_are_rejected() {
     let mut bytes = build(None).to_bytes();
-    bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&5u32.to_le_bytes());
     assert!(Dictionary::from_bytes(&bytes).is_err());
     bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
     assert!(Dictionary::from_bytes(&bytes).is_err());

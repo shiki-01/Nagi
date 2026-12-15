@@ -292,7 +292,7 @@ impl Dictionary {
             for e in self.lookup(&head_reading).into_iter().take(6) {
                 extras.push(SegmentCandidate {
                     surface: format!("{}{}", e.surface, tail),
-                    cost: path.total - head.word_cost + i32::from(e.cost),
+                    cost: path.total - head.word_cost + e.cost,
                 });
             }
         }
@@ -302,7 +302,7 @@ impl Dictionary {
             .into_iter()
             .map(|e| SegmentCandidate {
                 surface: e.surface,
-                cost: i32::from(e.cost),
+                cost: e.cost,
             })
             .collect();
         exact.sort_by_key(|c| c.cost);
@@ -381,7 +381,7 @@ impl Dictionary {
                 let end = char_at_byte[byte_pos[p] + len];
                 for idx in self.group_range(group) {
                     let lid = self.lid_of(idx);
-                    let word_cost = i32::from(self.cost_of(idx));
+                    let word_cost = self.cost_of(idx);
                     let (pc, prev) = best_pred(lid);
                     new_nodes.push(Node {
                         start: p,
