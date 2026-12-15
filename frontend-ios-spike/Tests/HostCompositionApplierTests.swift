@@ -460,10 +460,11 @@ final class HostCompositionApplierTests: XCTestCase {
         // 確定直後の再開待ち（pending）: ホストの本文が確定した文字だけでも破棄しない
         applier.setMarked("は", cursor: 1)
         XCTAssertFalse(applier.discardIfDiverged(trigger: "key", now: later))
-        spinMainQueue()
+        applier.flushPending()
+        let rightAfter = Date()
         // 自分の操作の直後（猶予中）は、本文が空に見えても破棄しない
         host.externalReplace(with: "")
-        XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange"))
+        XCTAssertFalse(applier.discardIfDiverged(trigger: "textDidChange", now: rightAfter))
         XCTAssertEqual(applier.shownMarked, "は")
     }
 

@@ -358,7 +358,7 @@ bundle id は `com.shiki.inputmethod.Nagi`（G-37）。CI の artifact `Nagi.app
 ## リリース記録（2026-12-14 更新、曖昧入力 H-88・H-89〜H-150 を含む）
 
 - macOS **0.1.10**: Release `macos-v0.1.10` を公開済み（`macos-release` run 13、コミット d424d6a）
-- iOS: TestFlight に**ビルド番号 86**（`36482be`、`llama=true`、H-146・H-151・H-153・H-154 含む、2026-12-15）を送信済み（前回はビルド番号 82 / `b75ce5b`）
+- iOS: TestFlight に**ビルド番号 87**（`b5fd684`、`llama=true`、H-146・H-151・H-153 動的フリックマップ・H-154 長文誤破棄修正含む、2026-12-15）を送信済み（前回はビルド番号 86 / `36482be`）
 - Android **0.1.7**: **2026-12-14 に最新 `main`（`157f812`）へタグ `android-v0.1.7` を push し、GitHub Release を公開済み**（`android-apk.yml` で APK 作成・配布、`web/` の `latest.json` 更新。実機確認は未了）
 - Windows: 公開版（prerelease ではない）として配布中・自動更新に対応（`windows-release` は手動実行。0.1.17 まで実機で確認、2026-11-21。0.1.17 は `windows-promote.yml` で公開版に切替、H-113。0.1.24・0.1.26〜0.1.28 を実機確認〈2026-11-22〉。**0.1.30（`8d970dd`、H-148）は 2026-12-14 に `windows-promote.yml` で公開版へ昇格済み**、0.1.29〜0.1.30 の新機能は実機確認待ち）
 - 実機確認の項目: iOS は `docs/ios-device-checklist.md` §5.8〜§5.10、macOS/Windows は `docs/real-hardware-checklist.md` §9

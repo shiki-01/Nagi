@@ -273,7 +273,8 @@ final class GlideGestureTests: XCTestCase {
         XCTAssertEqual(rects.count, 26)
         XCTAssertEqual(Set(rects.map(\.label)), Set("abcdefghijklmnopqrstuvwxyz".map { String($0) }))
         let snapshot = LayoutGeometry.snapshot(layout: layout, size: CGSize(width: 400, height: 150), keySpacing: 4, rowSpacing: 4)
-        XCTAssertEqual(snapshot?.keys.count, 26)
+        XCTAssertEqual(snapshot?.keys.filter { !$0.id.hasPrefix("flick:") }.count, 26)
+        XCTAssertEqual(snapshot?.keys.filter { $0.id.hasPrefix("flick:") }.count, 10)
     }
 
     func testNonLetterFlickKeysAreNotCounted() {
