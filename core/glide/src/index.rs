@@ -7,10 +7,10 @@
 //! # 形式（すべてリトルエンディアン、アラインメント不要）
 //!
 //! ```text
-//! "NAGIGLID" (8B) | version u32
+//! "NAGIGLID" (8B) | version u32（2: cost は u16 / 3 以降: cost は i16）
 //! セクション × 3（それぞれ len u64 + 本体）:
 //!   1. buckets  u32 × (26 × 26 + 1)  箱 b の項目 = 項目 buckets[b]..buckets[b+1]（b = 先頭キー × 26 + 末尾キー）
-//!   2. records  12B × 項目数          項目: rd_off u32 | path_off u32 | cost i16 | rd_len u8 | path_len u8
+//!   2. records  12B × 項目数          項目: rd_off u32 | path_off u32 | cost（v2 は u16、v3 は i16） | rd_len u8 | path_len u8
 //!                                     rd_off = 読みの UTF-8 の位置（reading_pool 内）、rd_len = そのバイト数、
 //!                                     path_off = キー経路の位置（path_pool 内）、path_len = キー数、
 //!                                     cost = 語コスト（小さいほど出やすい。Mozc 辞書の尺度）
@@ -32,7 +32,11 @@ use std::ops::Range;
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"NAGIGLID";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+/// 語コストが符号付き `i16` になる最初のバージョン（それ以前は `u16`。読み込みだけ互換）
+const SIGNED_COST_VERSION: u32 = 3;
+/// 読み込める最小のバージョン
+const MIN_VERSION: u32 = 2;
 const SECTION_COUNT: usize = 3;
 /// 項目 1 つのバイト数
 const RECORD_BYTES: usize = 12;
@@ -80,6 +84,8 @@ pub struct GlideIndex {
     /// キー経路のバイト列
     path_pool: Range<usize>,
     n_entries: usize,
+    /// 語コストを `i16`（version 3 以降）として読むか、`u16`（version 2）か
+    signed_costs: bool,
 }
 
 /// キー経路の 1 バイトのうち、同じキーの連続（ループ）を表す印
@@ -313,7 +319,7 @@ impl GlideIndex {
             return Err(IndexError("マジックが一致しません".into()));
         }
         let version = u32::from_le_bytes(bytes[take(4)?].try_into().expect("4 バイト"));
-        if version != VERSION {
+        if !(MIN_VERSION..=VERSION).contains(&version) {
             return Err(IndexError(format!("未対応のバージョン {version}")));
         }
         let mut sections: Vec<Range<usize>> = Vec::with_capacity(SECTION_COUNT);
@@ -356,6 +362,7 @@ impl GlideIndex {
             reading_pool,
             path_pool,
             n_entries: n,
+            signed_costs: version >= SIGNED_COST_VERSION,
         })
     }
 
@@ -411,7 +418,13 @@ impl GlideIndex {
     /// 項目の語コスト
     pub fn cost(&self, entry: usize) -> i16 {
         let r = self.record(entry);
-        i16::from_le_bytes([r[8], r[9]])
+        let raw = [r[8], r[9]];
+        if self.signed_costs {
+            i16::from_le_bytes(raw)
+        } else {
+            // version 2 は u16。i16 に収まらない値は飽和させる（負に化けさせない）
+            i16::try_from(u16::from_le_bytes(raw)).unwrap_or(i16::MAX)
+        }
     }
 }
 
@@ -428,6 +441,43 @@ fn map_file(path: &Path) -> Option<memmap2::Mmap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// version 2（u16 コスト）の索引は、32768 以上の値が負に化けず飽和して読める。version 3 は符号付き
+    #[test]
+    fn version2_unsigned_costs_do_not_turn_negative() {
+        let mut b = IndexBuilder::new();
+        b.add("さくら", -1);
+        let v3 = b.build_bytes();
+        assert_eq!(&v3[8..12], &3u32.to_le_bytes());
+        assert_eq!(GlideIndex::from_vec(v3.clone()).unwrap().cost(0), -1);
+
+        // 0xFFFF（v3 では -1）を、version 2 では 65535 として読む
+        let mut v2 = v3.clone();
+        v2[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(GlideIndex::from_vec(v2.clone()).unwrap().cost(0), i16::MAX);
+
+        // 40000 を u16 で書いた version 2 のバイト列
+        let rec = 12 + 8 + (BUCKETS + 1) * 4 + 8;
+        v2[rec + 8..rec + 10].copy_from_slice(&40000u16.to_le_bytes());
+        assert_eq!(GlideIndex::from_vec(v2).unwrap().cost(0), i16::MAX);
+        // 32767 以下はそのまま
+        let mut v2 = v3;
+        v2[8..12].copy_from_slice(&2u32.to_le_bytes());
+        v2[rec + 8..rec + 10].copy_from_slice(&3000u16.to_le_bytes());
+        assert_eq!(GlideIndex::from_vec(v2).unwrap().cost(0), 3000);
+    }
+
+    #[test]
+    fn unsupported_versions_are_rejected() {
+        let mut b = IndexBuilder::new();
+        b.add("さくら", 1);
+        let valid = b.build_bytes();
+        for v in [1u32, 4] {
+            let mut bytes = valid.clone();
+            bytes[8..12].copy_from_slice(&v.to_le_bytes());
+            assert!(GlideIndex::from_vec(bytes).is_err());
+        }
+    }
 
     #[test]
     fn builds_buckets_by_first_and_last_key() {
