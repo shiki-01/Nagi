@@ -23,7 +23,7 @@ use nagi_windows::process::{
     ProcessEngineConfiguration, ProcessEngineLauncher, SpawnHook, StderrLog,
 };
 use nagi_windows::session::SessionStore;
-use nagi_windows::supervisor::{Configuration, EngineEvent, EngineSupervisor};
+use nagi_windows::supervisor::{Configuration, EngineEvent, EngineLauncher, EngineSupervisor};
 
 /// キー処理（`process_key` 等）の応答待ちの上限。
 /// UI スレッドで同期的に待つため、設計書 §3.3 の通常要求（500ms）より短くする
@@ -167,7 +167,10 @@ impl EngineHost {
         });
         process.after_spawn = after_spawn;
         let launcher = Arc::new(ProcessEngineLauncher::new(process));
+        Self::from_launcher(launcher, client_version)
+    }
 
+    fn from_launcher(launcher: Arc<dyn EngineLauncher>, client_version: &str) -> Self {
         let mut config = Configuration::new(client_version);
         config.request_timeout = KEY_TIMEOUT;
         let supervisor = Arc::new(EngineSupervisor::new(launcher, config));
@@ -326,11 +329,20 @@ impl EngineHost {
         Ok(result)
     }
 
-    /// セッションのリセット（composition が外から終了されたとき）
+    /// セッションのリセット（composition が外から終了されたとき）。
+    /// エンジンへの要求が失敗しても、フロントが保持している未確定文字列（`SessionStore`）は消す
+    /// （再起動後に存在しない composition を復元しないため）
     pub fn reset(&self, session_id: &str) -> Result<ProcessKeyResult, ClientError> {
+        self.sessions.remove(session_id);
         let result = self.supervisor.reset(session_id)?;
         self.track(session_id, &result);
         Ok(result)
+    }
+
+    /// `SessionStore` に残ったこのセッションの未確定文字列だけを消す（購読は維持する）。
+    /// 再変換の候補取得や学習など、composition を作らない一時操作の終了・失敗時に使う
+    pub fn clear_tracked_preedit(&self, session_id: &str) {
+        self.sessions.remove(session_id);
     }
 
     /// セッションを忘れる（`Deactivate` 時）。購読も解除する
@@ -590,5 +602,118 @@ mod tests {
             deliver(&subs, preedit_event("a"));
         }
         assert_eq!(lock(&subs)["a"].queue.len(), MAX_QUEUED_EVENTS);
+    }
+
+    struct FakeTransport {
+        on_line: Mutex<Option<nagi_windows::client::LineHandler>>,
+        on_close: Mutex<Option<nagi_windows::client::CloseHandler>>,
+    }
+
+    impl FakeTransport {
+        fn new() -> Self {
+            Self {
+                on_line: Mutex::new(None),
+                on_close: Mutex::new(None),
+            }
+        }
+    }
+
+    impl nagi_windows::client::Transport for FakeTransport {
+        fn set_handlers(
+            &self,
+            on_line: nagi_windows::client::LineHandler,
+            on_close: nagi_windows::client::CloseHandler,
+        ) {
+            *lock(&self.on_line) = Some(on_line);
+            *lock(&self.on_close) = Some(on_close);
+        }
+
+        fn start(&self) -> Result<(), ClientError> {
+            Ok(())
+        }
+
+        fn send(&self, line: &str) -> Result<(), ClientError> {
+            let id = line
+                .split("\"id\":")
+                .nth(1)
+                .and_then(|s| s.split([',', '}']).next())
+                .unwrap_or("0");
+            if line.contains("\"method\":\"reset\"") {
+                if let Some(close) = lock(&self.on_close).clone() {
+                    close();
+                }
+                return Err(ClientError::ConnectionClosed);
+            }
+            let result = if line.contains("\"method\":\"initialize\"") {
+                r#"{"protocol_version":1,"server_name":"fake","server_version":"0.0.0","profile":"minimal","mode":"hiragana","capabilities":{"reconvert":true,"live_conversion":true,"style_conversion":false}}"#
+            } else {
+                r#"{"consumed":true,"preedit":{"text":"今日","segments":[{"surface":"今日","reading":"きょう","kind":"japanese","range":{"start":0,"end":2}}],"cursor":2,"focus":0},"revision":1}"#
+            };
+            let reply = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#);
+            if let Some(cb) = lock(&self.on_line).clone() {
+                cb(&reply);
+            }
+            Ok(())
+        }
+
+        fn terminate(&self) {}
+    }
+
+    struct FakeLauncher;
+
+    impl EngineLauncher for FakeLauncher {
+        fn make_connection(
+            &self,
+            _minimal: bool,
+        ) -> Result<Box<dyn nagi_windows::client::Transport>, ClientError> {
+            Ok(Box::new(FakeTransport::new()))
+        }
+    }
+
+    #[test]
+    fn failed_reset_after_reconvert_clears_tracked_preedit() {
+        let host = EngineHost::from_launcher(Arc::new(FakeLauncher), "0.0.0");
+        host.supervisor.start().unwrap();
+        let (waker, _) = counting_waker();
+        host.subscribe("s", waker);
+
+        // 再変換・候補選択で SessionStore に一時的な preedit が載る
+        host.reconvert("s", "きょう", Duration::from_secs(1))
+            .unwrap();
+        host.select_candidate("s", 0).unwrap();
+        assert!(host.sessions.preedit("s").is_some());
+        assert_eq!(host.sessions.restore_params().len(), 1);
+
+        // フォールバックの reset が失敗しても SessionStore には残らない（ゴースト復元しない）
+        assert!(host.reset("s").is_err());
+        assert!(host.sessions.preedit("s").is_none());
+        assert!(host.sessions.restore_params().is_empty());
+
+        host.stop();
+    }
+
+    #[test]
+    fn clear_tracked_preedit_removes_preedit_while_keeping_subscription() {
+        let host = EngineHost::from_launcher(Arc::new(FakeLauncher), "0.0.0");
+        host.supervisor.start().unwrap();
+        let (waker, woken) = counting_waker();
+        host.subscribe("s", waker);
+
+        host.reconvert("s", "きょう", Duration::from_secs(1))
+            .unwrap();
+        assert!(host.sessions.preedit("s").is_some());
+
+        host.clear_tracked_preedit("s");
+        assert!(host.sessions.preedit("s").is_none());
+        assert!(host.sessions.restore_params().is_empty());
+
+        // 購読自体は維持される（forget_session と異なりイベント配信が続く）
+        for w in deliver(&host.subscribers, preedit_event("s")) {
+            w();
+        }
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(host.drain_events("s").len(), 1);
+
+        host.stop();
     }
 }

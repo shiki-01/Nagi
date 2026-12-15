@@ -60,6 +60,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -74,13 +75,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, GetWindowRect, HICON, IDC_ARROW,
     IMAGE_ICON, IsIconic, IsZoomed, LR_SHARED, LoadCursorW, LoadImageW, MINMAXINFO, MSG,
     PostMessageW, PostQuitMessage, RegisterClassExW, SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, SPI_GETHIGHCONTRAST, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW,
+    SM_CYICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
@@ -123,7 +124,7 @@ pub fn run(options: WebViewOptions) -> Result<(), String> {
     runtime_version()?;
     // 2. 多重起動の抑止
     let Some(_mutex) = MutexGuard::acquire() else {
-        activate_existing();
+        activate_existing(options.start_fragment.as_deref());
         return Ok(());
     };
     // 3. 非表示のウィンドウ
@@ -154,6 +155,10 @@ struct Host {
     brush: Cell<HBRUSH>,
     ui_state_path: Option<PathBuf>,
     url_rx: mpsc::Receiver<String>,
+    /// ページの URL（断片なし。2 つ目の起動から開始位置を渡されたときの移動先の元）
+    base_url: RefCell<Option<String>>,
+    /// 初期 URL が届く前に 2 つ目の起動から受け取った開始位置
+    pending_fragment: RefCell<Option<String>>,
     /// 最初のナビゲーションが完了したか（完了したらフォーカスをページへ）
     loaded: Cell<bool>,
 }
@@ -187,6 +192,8 @@ fn run_with_window(hwnd: HWND, options: WebViewOptions, maximized: bool) -> Resu
         brush: Cell::new(HBRUSH::default()),
         ui_state_path: options.ui_state_path.clone(),
         url_rx,
+        base_url: RefCell::new(None),
+        pending_fragment: RefCell::new(None),
         loaded: Cell::new(false),
     });
     apply_theme(&host, true);
@@ -394,13 +401,35 @@ fn instance() -> windows::Win32::Foundation::HINSTANCE {
         .unwrap_or_default()
 }
 
-fn activate_existing() {
+/// 開いているウィンドウを前面に出し、開始位置（`--register-word` など）があれば `WM_COPYDATA` で渡す
+fn activate_existing(fragment: Option<&str>) {
     let class = wide(MAIN_CLASS);
-    if let Ok(existing) = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) } {
+    if let Ok(existing) = unsafe { FindWindowW(PCWSTR::from_raw(class.as_ptr()), PCWSTR::null()) } {
         if unsafe { IsIconic(existing) }.as_bool() {
             let _ = unsafe { ShowWindow(existing, SW_RESTORE) };
         }
         let _ = unsafe { SetForegroundWindow(existing) };
+        if let Some(mut body) = fragment.and_then(crate::forward::encode)
+            && let Ok(cb_data) = u32::try_from(body.len())
+        {
+            let data = COPYDATASTRUCT {
+                dwData: crate::forward::COPYDATA_ID,
+                cbData: cb_data,
+                lpData: body.as_mut_ptr().cast(),
+            };
+            // 受け手が固まっていても待ち続けない
+            let _ = unsafe {
+                SendMessageTimeoutW(
+                    existing,
+                    WM_COPYDATA,
+                    WPARAM(0),
+                    LPARAM(&data as *const COPYDATASTRUCT as isize),
+                    SMTO_ABORTIFHUNG,
+                    2000,
+                    None,
+                )
+            };
+        }
     }
 }
 
@@ -1008,11 +1037,53 @@ fn persist_window(host: &Host) {
 }
 
 fn on_navigate(host: &Host) {
-    let Ok(url) = host.url_rx.try_recv() else {
+    let Ok(mut url) = host.url_rx.try_recv() else {
         return;
     };
+    let base = url.split('#').next().unwrap_or(&url).to_owned();
+    *host.base_url.borrow_mut() = Some(base.clone());
+    if let Some(fragment) = host.pending_fragment.borrow_mut().take() {
+        url = crate::forward::target_url(&base, &fragment);
+    }
     if let Some(wv) = host.webview.borrow().as_ref() {
         let _ = unsafe { wv.Navigate(&HSTRING::from(url)) };
+    }
+}
+
+/// 別プロセスから渡された開始位置（`WM_COPYDATA`）を検証して、ページを同じ URL の断片つきに移す。
+/// 受け取れる形は [`crate::forward::decode`] が許すものだけ
+fn on_copy_data(host: &Host, lparam: LPARAM) -> LRESULT {
+    let data = lparam.0 as *const COPYDATASTRUCT;
+    if data.is_null() {
+        return LRESULT(0);
+    }
+    // SAFETY: WM_COPYDATA の lParam は送り手が有効な COPYDATASTRUCT を指す（SendMessage の間だけ有効）
+    let data = unsafe { &*data };
+    if data.dwData != crate::forward::COPYDATA_ID
+        || data.lpData.is_null()
+        || data.cbData == 0
+        || data.cbData > 1024
+    {
+        return LRESULT(0);
+    }
+    // SAFETY: cbData バイトが読める（上で 1..=1024 に制限）
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
+    let Some(fragment) = crate::forward::decode(bytes) else {
+        return LRESULT(0);
+    };
+    let base = host.base_url.borrow().clone();
+    match (base, host.webview.borrow().as_ref()) {
+        (Some(base), Some(wv)) => {
+            let url = crate::forward::target_url(&base, &fragment);
+            let _ = unsafe { wv.Navigate(&HSTRING::from(url)) };
+            LRESULT(1)
+        }
+        (None, Some(_)) => {
+            *host.pending_fragment.borrow_mut() = Some(fragment);
+            LRESULT(1)
+        }
+        _ => LRESULT(0),
     }
 }
 
@@ -1097,6 +1168,7 @@ unsafe extern "system" fn window_proc(
             on_navigate(&host);
             LRESULT(0)
         }
+        WM_COPYDATA => on_copy_data(&host, lparam),
         WM_CLOSE => {
             // 位置を保存し、すぐ隠してから破棄する（imserver の終了待ちを見せない）
             persist_window(&host);

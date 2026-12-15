@@ -445,7 +445,9 @@ impl<B: SettingsBackend> App<B> {
         };
         match data.start(&parsed.model) {
             Ok(()) => Response::json(200, &json!({"ok": true})),
-            Err(message) => Response::error(409, &message),
+            // 指定が不正なら 400、いま始められない（実行中・置き場が未定など）なら 409
+            Err(e @ crate::data::StartError::InvalidModel) => Response::error(400, e.message()),
+            Err(e) => Response::error(409, e.message()),
         }
     }
 

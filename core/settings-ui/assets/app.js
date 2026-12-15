@@ -918,6 +918,11 @@
   });
 
   // 起動引数 --section update [--auto-check]（URL の断片）: 更新ページを開き、必要なら確認を自動実行する
+  var initialized = false;
+  window.addEventListener("hashchange", function () { if (initialized) startAction(); });
+  function closeOpenDialogs() {
+    Array.prototype.forEach.call(document.querySelectorAll("dialog[open]"), function (d) { d.close("cancel"); });
+  }
   function startAction() {
     var hash = window.location.hash;
     if (hash.indexOf("#register=") === 0) {
@@ -925,12 +930,14 @@
       var word = "";
       try { word = decodeURIComponent(hash.slice("#register=".length)); } catch (e) { word = ""; }
       if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname + window.location.search);
+      closeOpenDialogs();
       window.NagiRegisterWord = word;
       navigate("userdict");
       return;
     }
     if (hash !== "#update" && hash !== "#update-check") return;
     if (window.history && history.replaceState) history.replaceState(null, "", window.location.pathname + window.location.search);
+    closeOpenDialogs();
     navigate("update");
     if (hash === "#update-check") checkUpdate();
   }
@@ -944,5 +951,5 @@
   // 最初の表示（読み込み中は骨組みだけ）
   renderNav();
   pageEl.appendChild(el("div", { "class": "skeleton", "aria-hidden": "true" }));
-  load().then(startAction);
+  load().then(function () { initialized = true; startAction(); });
 })();

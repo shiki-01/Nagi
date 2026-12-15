@@ -4,7 +4,7 @@
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -121,11 +121,34 @@ pub fn progress_message(line: &str) -> Option<String> {
     Some(label.to_owned())
 }
 
+/// 取得を始められなかった理由
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// モデルの指定が選択肢にない（要求が不正）
+    InvalidModel,
+    /// いまは始められない（実行中・置き場が未定・起動に失敗）。画面に出す文言
+    Unavailable(String),
+}
+
+impl StartError {
+    /// 画面に出す文言
+    pub fn message(&self) -> &str {
+        match self {
+            StartError::InvalidModel => "取得するモデルの指定が正しくありません",
+            StartError::Unavailable(m) => m,
+        }
+    }
+}
+
 /// 取得の起動と状態。同時には 1 つだけ走る
 pub struct DataInstaller {
     exe: PathBuf,
     data_dir: Option<PathBuf>,
     state: Arc<Mutex<InstallState>>,
+    /// 実行中の取得プロセス（終了時に止めるため、待つスレッドと共有する）
+    child: Arc<Mutex<Option<Child>>>,
+    /// 出力を読んで終了を待つスレッド
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl DataInstaller {
@@ -133,8 +156,10 @@ impl DataInstaller {
     pub fn new(exe: PathBuf, data_dir: Option<PathBuf>) -> Self {
         Self {
             exe,
-            data_dir: data_dir.or_else(|| std::env::var_os("NAGI_DATA_DIR").map(PathBuf::from)),
+            data_dir: resolve_data_dir(data_dir, std::env::var_os("NAGI_DATA_DIR")),
             state: Arc::new(Mutex::new(InstallState::Idle)),
+            child: Arc::new(Mutex::new(None)),
+            worker: Mutex::new(None),
         }
     }
 
@@ -151,20 +176,22 @@ impl DataInstaller {
             .clone()
     }
 
-    /// 取得を始める。実行中・置き場が未定ならエラー（画面に出す文言）
-    pub fn start(&self, model: &str) -> Result<(), String> {
-        let model = model_arg(model).ok_or("取得するモデルの指定が正しくありません")?;
-        let dir = self
-            .data_dir
-            .clone()
-            .ok_or("データの置き場が決まっていません（--data-dir か NAGI_DATA_DIR）")?;
+    /// 取得を始める。指定が不正なら [`StartError::InvalidModel`]、実行中・置き場が未定・起動できないなら
+    /// [`StartError::Unavailable`]（どちらも画面に出す文言つき）
+    pub fn start(&self, model: &str) -> Result<(), StartError> {
+        let model = model_arg(model).ok_or(StartError::InvalidModel)?;
+        let dir = self.data_dir.clone().ok_or_else(|| {
+            StartError::Unavailable(
+                "データの置き場が決まっていません（--data-dir か NAGI_DATA_DIR）".to_owned(),
+            )
+        })?;
         {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if matches!(*state, InstallState::Running { .. }) {
-                return Err("すでに取得しています".to_owned());
+                return Err(StartError::Unavailable("すでに取得しています".to_owned()));
             }
             *state = InstallState::Running {
                 message: "準備しています".to_owned(),
@@ -192,35 +219,67 @@ impl DataInstaller {
                 set(InstallState::Failed {
                     message: message.clone(),
                 });
-                return Err(message);
+                return Err(StartError::Unavailable(message));
             }
         };
         let stdout = child.stdout.take();
+        *lock(&self.child) = Some(child);
         let progress = self.state.clone();
-        std::thread::spawn(move || {
+        let child_slot = self.child.clone();
+        let handle = std::thread::spawn(move || {
             if let Some(out) = stdout {
                 for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                     if let Some(message) = progress_message(&line) {
-                        *progress
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            InstallState::Running { message };
+                        *lock(&progress) = InstallState::Running { message };
                     }
                 }
             }
-            match child.wait() {
-                Ok(s) if s.success() => set(InstallState::Done),
-                Ok(_) => set(InstallState::Failed {
+            // 出力が閉じた（終了した、または Drop で止められた）。止められていれば `child` は既に無い
+            let child = lock(&child_slot).take();
+            let status = child.map(|mut c| c.wait());
+            match status {
+                Some(Ok(s)) if s.success() => set(InstallState::Done),
+                Some(Ok(_)) => set(InstallState::Failed {
                     message: "取得に失敗しました。ネットワークとディスクの空きを確認してください"
                         .to_owned(),
                 }),
-                Err(_) => set(InstallState::Failed {
+                Some(Err(_)) => set(InstallState::Failed {
                     message: "取得の終了を確認できませんでした".to_owned(),
+                }),
+                None => set(InstallState::Failed {
+                    message: "取得を中断しました".to_owned(),
                 }),
             }
         });
+        *lock(&self.worker) = Some(handle);
         Ok(())
     }
+}
+
+impl Drop for DataInstaller {
+    /// 設定画面の終了時に、実行中の取得（`imserver --install-data`）を止めて孤児にしない
+    fn drop(&mut self) {
+        let child = lock(&self.child).take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let handle = lock(&self.worker).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn resolve_data_dir(
+    explicit: Option<PathBuf>,
+    env_value: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    explicit.or_else(|| env_value.filter(|v| !v.is_empty()).map(PathBuf::from))
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -278,10 +337,81 @@ mod tests {
     #[test]
     fn start_rejects_unknown_models_and_missing_dir() {
         let i = DataInstaller::new(PathBuf::from("/nonexistent"), None);
-        assert!(i.start("bogus").is_err());
-        assert!(i.start("small").is_err());
+        assert_eq!(i.start("bogus"), Err(StartError::InvalidModel));
+        assert!(matches!(i.start("small"), Err(StartError::Unavailable(_))));
         let j = DataInstaller::new(PathBuf::from("/nonexistent/imserver"), Some("/tmp".into()));
-        assert!(j.start("small").is_err());
+        assert!(matches!(j.start("small"), Err(StartError::Unavailable(_))));
         assert!(matches!(j.state(), InstallState::Failed { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_installer_kills_a_running_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nagi-data-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-imserver");
+        let pidfile = dir.join("pid");
+        let pidtmp = dir.join("pid.tmp");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}' && mv '{}' '{}'\nexec sleep 30\n",
+                pidtmp.display(),
+                pidtmp.display(),
+                pidfile.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let installer = DataInstaller::new(script, Some(dir.clone()));
+        installer.start("none").unwrap();
+        assert!(matches!(installer.state(), InstallState::Running { .. }));
+        for _ in 0..100 {
+            if pidfile.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let pid: u32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        drop(installer);
+        let alive = if cfg!(target_os = "linux") {
+            std::path::Path::new(&format!("/proc/{pid}")).exists()
+                && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|s| s.contains(") Z"))
+        } else {
+            std::process::Command::new("ps")
+                .args(["-p", &pid.to_string()])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        assert!(!alive, "child {pid} is still running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_data_dir_env_is_ignored() {
+        // NAGI_DATA_DIR が空文字列でも、置き場は「未定」のまま（カレントディレクトリにしない）
+        assert_eq!(
+            resolve_data_dir(None, Some(std::ffi::OsString::new())),
+            None
+        );
+        assert_eq!(resolve_data_dir(None, None), None);
+        assert_eq!(
+            resolve_data_dir(None, Some(std::ffi::OsString::from("/d"))),
+            Some(PathBuf::from("/d"))
+        );
+        assert_eq!(
+            resolve_data_dir(
+                Some(PathBuf::from("/explicit")),
+                Some(std::ffi::OsString::from("/d"))
+            ),
+            Some(PathBuf::from("/explicit"))
+        );
     }
 }

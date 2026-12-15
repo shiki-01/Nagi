@@ -1020,3 +1020,32 @@ fn open_config_dir_opens_the_parent_folder_of_config_toml() {
     let r = app.handle(&api_request("/api/open", r#"{"target":"anything"}"#), now);
     assert_eq!(r.status, 400);
 }
+
+#[test]
+fn data_install_separates_invalid_requests_from_unavailable_ones() {
+    let (mut app, _, now) = app();
+    let post = |app: &mut App<Fake>, body: &str| {
+        app.handle(&api_request("/api/data/install", body), now)
+            .status
+    };
+    // 取得の相手が未設定
+    assert_eq!(post(&mut app, r#"{"model":"small"}"#), 409);
+    app.set_data_installer(crate::data::DataInstaller::new(
+        std::path::PathBuf::from("/nonexistent/imserver"),
+        None,
+    ));
+    // 形式が不正・未知のモデルは 400
+    assert_eq!(post(&mut app, "not json"), 400);
+    assert_eq!(post(&mut app, r#"{"model":"../x"}"#), 400);
+    // 有効なモデルでも置き場が未定なら 409（環境変数に依存しないよう、ここでは未設定時のみ検査）
+    if std::env::var_os("NAGI_DATA_DIR").is_none_or(|v| v.is_empty()) {
+        assert_eq!(post(&mut app, r#"{"model":"small"}"#), 409);
+    }
+    // 実行できない場合も 409（無効モデル 400 とは区別される）
+    app.set_data_installer(crate::data::DataInstaller::new(
+        std::path::PathBuf::from("/nonexistent/imserver"),
+        Some(std::path::PathBuf::from("/tmp")),
+    ));
+    assert_eq!(post(&mut app, r#"{"model":"../x"}"#), 400);
+    assert_eq!(post(&mut app, r#"{"model":"small"}"#), 409);
+}

@@ -27,6 +27,7 @@ pub mod cli;
 pub mod data;
 pub mod diag;
 pub mod diag_model;
+pub mod forward;
 pub mod http;
 pub mod lifecycle;
 pub mod opener;

@@ -51,11 +51,12 @@
     function schedule() { if (timer === null) timer = window.setInterval(refresh, 1500); }
     function stop() { if (timer !== null) { window.clearInterval(timer); timer = null; } }
     function start(model) {
+      // 応答を待つ間に押し直されて 409 になるのを防ぐ
+      setBusy(true);
       ui.api("/api/data/install", { model: model }).then(function () {
-        setBusy(true);
         refresh();
         schedule();
-      }, function (e) { ui.toast(e.message, true); });
+      }, function (e) { setBusy(false); ui.toast(e.message, true); });
     }
     function btn(label, model) {
       var b = ui.button(label, "", "download", function () { start(model); });

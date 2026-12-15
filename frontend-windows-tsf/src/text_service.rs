@@ -1370,6 +1370,12 @@ impl Core {
 
     // ---- 再変換 ----
 
+    /// 再変換でエンジンに載せた一時状態をリセットし、通信失敗時でも `SessionStore` に残さない
+    fn abort_reconversion(&self) {
+        let _ = self.engine.reset(&self.session_id);
+        self.engine.clear_tracked_preedit(&self.session_id);
+    }
+
     /// エンジンに再変換を頼む。待ちきれなければ状態を戻して通知する
     fn reconvert_text(&self, text: &str) -> Option<ProcessKeyResult> {
         match self
@@ -1379,7 +1385,7 @@ impl Core {
             Ok(result) => Some(result),
             Err(_) => {
                 // コアは遅れて変換中になりうるので取り消す（要求は順に処理される）
-                let _ = self.engine.reset(&self.session_id);
+                self.abort_reconversion();
                 self.show_toast(RECONVERT_SLOW);
                 None
             }
@@ -1430,7 +1436,7 @@ impl Core {
         let text = nagi_windows::reconvert::eligible_text(&text).ok_or_else(fail)?;
         let result = self.reconvert_text(text).ok_or_else(fail)?;
         let candidates = nagi_windows::reconvert::range_candidates(&result);
-        let _ = self.engine.reset(&self.session_id);
+        self.abort_reconversion();
         if candidates.is_empty() {
             Err(fail())
         } else {
@@ -1472,7 +1478,7 @@ impl Core {
             .engine
             .reconvert(&self.session_id, original, RECONVERT_TIMEOUT)
         else {
-            let _ = self.engine.reset(&self.session_id);
+            self.abort_reconversion();
             return;
         };
         if let Some(index) = nagi_windows::reconvert::engine_choice(&result, chosen)
@@ -1481,14 +1487,16 @@ impl Core {
                 .select_candidate(&self.session_id, index)
                 .is_err()
         {
-            let _ = self.engine.reset(&self.session_id);
+            self.abort_reconversion();
             return;
         }
         let committed = self
             .engine
             .perform_action(&self.session_id, TouchAction::Commit);
         if committed.is_err() {
-            let _ = self.engine.reset(&self.session_id);
+            self.abort_reconversion();
+        } else {
+            self.engine.clear_tracked_preedit(&self.session_id);
         }
     }
 
