@@ -80,20 +80,32 @@ fn key(s: &mut Server, id: i64, c: char) -> Value {
     )
 }
 
-/// `Ctrl+t` を打つ（`process_key` の JSON の形は `ProcessKeyParams` に従う）
-fn ctrl_t(s: &mut Server, id: i64) -> Value {
-    call(
-        s,
-        json!({"jsonrpc":"2.0","id":id,"method":"process_key","params":{
-            "session_id":"s","keysym":116,"keycode":0,"text":"",
-            "modifiers":{"ctrl":true},"kind":"down"}}),
-    )
+/// `Ctrl+t` を打ち、応答と同時返却された通知（モックが即座に完了した場合に `handle_line` 末尾で
+/// 回収されることがある）の両方を返す
+fn ctrl_t_with_notes(s: &mut Server, id: i64) -> (Value, Vec<Value>) {
+    let req = json!({"jsonrpc":"2.0","id":id,"method":"process_key","params":{
+        "session_id":"s","keysym":116,"keycode":0,"text":"",
+        "modifiers":{"ctrl":true},"kind":"down"}});
+    let lines = s.handle_line(&req.to_string());
+    let mut parsed = lines
+        .into_iter()
+        .map(|l| serde_json::from_str::<Value>(&l).expect("応答は JSON"));
+    let resp = parsed.next().expect("応答がある");
+    (resp, parsed.collect())
 }
 
-/// 通知の行を集める（`method` が一致するもの）。`timeout` までに 1 件以上出たら返す
-fn wait_notes(s: &mut Server, method: &str, timeout: Duration) -> Vec<Value> {
+/// 通知の行を集める（`method` が一致するもの）。`initial` に既に含まれていればそれを返し、
+/// なければ `timeout` まで `poll_notifications` を待つ
+fn wait_notes(s: &mut Server, initial: &[Value], method: &str, timeout: Duration) -> Vec<Value> {
+    let mut out: Vec<Value> = initial
+        .iter()
+        .filter(|v| v["method"] == method)
+        .cloned()
+        .collect();
+    if !out.is_empty() {
+        return out;
+    }
     let until = Instant::now() + timeout;
-    let mut out = Vec::new();
     while Instant::now() < until {
         for line in s.poll_notifications() {
             let v: Value = serde_json::from_str(&line).unwrap();
@@ -130,9 +142,9 @@ fn success_arrives_as_update_preedit() {
     init(&mut s);
     key(&mut s, 2, 'k');
     key(&mut s, 20, 'a');
-    let r = ctrl_t(&mut s, 3);
+    let (r, initial) = ctrl_t_with_notes(&mut s, 3);
     assert_eq!(r["result"]["consumed"], true);
-    let notes = wait_notes(&mut s, "update_preedit", Duration::from_secs(5));
+    let notes = wait_notes(&mut s, &initial, "update_preedit", Duration::from_secs(5));
     assert_eq!(notes.len(), 1, "update_preedit が 1 件届く");
     assert_eq!(notes[0]["params"]["preedit"]["text"], "本日");
     let seen = mock.seen.lock().unwrap();
@@ -146,8 +158,8 @@ fn failure_arrives_as_notice_and_keeps_input() {
     init(&mut s);
     key(&mut s, 2, 'k');
     key(&mut s, 20, 'a');
-    ctrl_t(&mut s, 3);
-    let notes = wait_notes(&mut s, "notify", Duration::from_secs(5));
+    let (_, initial) = ctrl_t_with_notes(&mut s, 3);
+    let notes = wait_notes(&mut s, &initial, "notify", Duration::from_secs(5));
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0]["params"]["code"], "style_error");
     assert_eq!(notes[0]["params"]["message"], "モデルが未設定です");
@@ -177,7 +189,7 @@ fn cancel_while_running_discards_late_result() {
     init(&mut s);
     key(&mut s, 2, 'k');
     key(&mut s, 20, 'a');
-    ctrl_t(&mut s, 3);
+    let (_, initial) = ctrl_t_with_notes(&mut s, 3);
     // 実行中に Esc でキャンセルしてから、結果を返させる
     call(
         &mut s,
@@ -185,6 +197,11 @@ fn cancel_while_running_discards_late_result() {
             "session_id":"s","action":{"type":"cancel"}}}),
     );
     gate.store(true, Ordering::SeqCst);
-    let notes = wait_notes(&mut s, "update_preedit", Duration::from_millis(500));
+    let notes = wait_notes(
+        &mut s,
+        &initial,
+        "update_preedit",
+        Duration::from_millis(500),
+    );
     assert!(notes.is_empty(), "取り消した結果は届かない: {notes:?}");
 }
