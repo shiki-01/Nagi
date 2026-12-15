@@ -519,6 +519,33 @@ auto_check = true
 # 既定: 未指定
 # check_url = "https://nagi.shiki-01.com/updates/macos/latest.json"
 
+[rerank]
+# 候補の再ランク（小型 GGUF 言語モデルによる文脈再採点。設計書 §4.5・§4.8）。既定は無効
+# 文節候補・文候補の上位を、左文脈つきの対数尤度（長さ正規化）で並べ替える。
+# secure input 中は使わない。モデル未設定・ロード失敗・中断時は元の順位のまま
+# true = 有効、false = 無効
+# 既定: false
+enabled = false
+
+# 再ランク用 GGUF モデルのパス（Laya 系・zenz 系・Qwen 系など。~ 展開可）。既定: 未指定
+# model_path = "~/models/laya.gguf"
+
+# プロンプト形式。plain = 左文脈の続きとして候補を与える / zenz = zenz 形式 / chatml = Qwen 系の ChatML
+# 既定: plain
+prompt_format = "plain"
+
+# 再ランクスコアの重み。0.0 = 元の順位のまま、大きいほど再ランクを優先。0.0-10.0 の範囲。既定: 1.0
+weight = 1.0
+
+# 再ランクに掛ける上位候補の最大数。1-32 の範囲。既定: 8
+max_candidates = 8
+
+# 再ランクモデルを GPU へオフロードする層数。0 = CPU のみ。0-999 の範囲。既定: 0
+gpu_layers = 0
+
+# 最後の使用からこの秒数アイドルが続いたらモデルを解放する（0 = 解放しない）。0-86400 の範囲。既定: 300
+unload_after_sec = 300
+
 [style]
 # スタイル変換（範囲 × LLM アクション。設計書 §4.12）。モデルを置くまで無効
 # スタイル変換用の指示追従 GGUF モデルのパス。既定: 未指定

@@ -31,7 +31,9 @@
 //! ```
 
 pub mod gguf;
+pub mod rerank;
 pub mod style;
+pub use rerank::{CandidateReranker, MockReranker, NoopReranker, RerankPromptKind, RerankRequest};
 use std::collections::HashMap;
 
 /// 変換要求

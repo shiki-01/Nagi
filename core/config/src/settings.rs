@@ -630,6 +630,65 @@ pub fn definitions() -> Vec<SettingDef> {
             SettingKind::Bool,
         ),
         def(
+            "rerank.enabled",
+            "候補の再ランク",
+            "候補を言語モデルで再ランクする",
+            "文節・文の候補の上位を、小型の言語モデルで文脈に照らして並べ替えます。モデルのパスを指定してから有効にしてください。",
+            SettingKind::Bool,
+        ),
+        def(
+            "rerank.model_path",
+            "候補の再ランク",
+            "再ランクモデルのパス",
+            "再ランクに使う GGUF モデルのパスです（~ で始めるとホームを指します）。",
+            SettingKind::Text,
+        ),
+        def(
+            "rerank.prompt_format",
+            "候補の再ランク",
+            "プロンプト形式",
+            "再ランクモデルへ文脈と候補を渡す形式です。モデルの系統に合わせて選びます。",
+            choice(&[
+                ("plain", "通常の文章（Laya 系など）"),
+                ("zenz", "zenz 形式"),
+                ("chatml", "ChatML（Qwen 系）"),
+            ]),
+        ),
+        def(
+            "rerank.weight",
+            "候補の再ランク",
+            "再ランクの重み",
+            "再ランクの結果を順位へ反映する度合いです。0 で元の順位のまま、大きいほど強く反映します。",
+            SettingKind::Float {
+                min: 0.0,
+                max: 10.0,
+                step: 0.1,
+            },
+        ),
+        def(
+            "rerank.max_candidates",
+            "候補の再ランク",
+            "再ランクする候補数",
+            "再ランクに掛ける上位候補の最大数です。多いほど遅くなります。",
+            int(1, 32, 1),
+        ),
+        def(
+            "rerank.gpu_layers",
+            "候補の再ランク",
+            "再ランクモデルの GPU オフロード層数",
+            "再ランクモデルの何層を GPU で処理するかです。0 なら CPU のみです。GPU に対応したビルドでのみ有効です。",
+            int(0, 999, 1),
+        )
+        .platforms(SettingPlatforms::Desktop)
+        .restart(),
+        def(
+            "rerank.unload_after_sec",
+            "候補の再ランク",
+            "モデルを解放するまでの秒数",
+            "最後の使用からこの秒数が過ぎたら再ランクモデルをメモリから解放します。0 なら解放しません。",
+            int(0, 86400, 60),
+        ),
+        def(
             "rewriter.emoji",
             "表記の候補",
             "絵文字の候補",
@@ -1020,6 +1079,15 @@ fn from_config(config: &Config, key: &str) -> Option<SettingValue> {
         "predict.next_word" => Some(Bool(config.predict.next_word)),
         "predict.next_word_count" => Some(n(config.predict.next_word_count)),
         "predict.next_word_llm" => Some(Bool(config.predict.next_word_llm)),
+        "rerank.enabled" => Some(Bool(config.rerank.enabled)),
+        "rerank.model_path" => Some(Text(config.rerank.model_path.clone())),
+        "rerank.prompt_format" => Some(Text(config.rerank.prompt_format.as_str().to_string())),
+        "rerank.weight" => Some(Float(config.rerank.weight)),
+        "rerank.max_candidates" => Some(n(config.rerank.max_candidates as usize)),
+        "rerank.gpu_layers" => Some(n(config.rerank.gpu_layers as usize)),
+        "rerank.unload_after_sec" => Some(Int(
+            i32::try_from(config.rerank.unload_after_sec).unwrap_or(i32::MAX)
+        )),
         "update.auto_check" => Some(Bool(config.update.auto_check)),
         "apps.code_mode" => Some(Text(config.apps.code_mode.as_str().to_string())),
         "apps.chat_mode" => Some(Text(config.apps.chat_mode.as_str().to_string())),
@@ -1686,6 +1754,51 @@ mod tests {
         let r = apply_changes(Some(&r.source), &[("input.fuzzy.kinds".to_string(), None)]).unwrap();
         let (c, _) = crate::parse(&r.source).unwrap();
         assert_eq!(c.input.fuzzy.kinds, crate::FUZZY_KINDS_ALL);
+    }
+
+    #[test]
+    fn rerank_definitions() {
+        let defs = definitions();
+        let get = |k: &str| defs.iter().find(|d| d.key == k).unwrap();
+        for key in [
+            "rerank.enabled",
+            "rerank.model_path",
+            "rerank.prompt_format",
+            "rerank.weight",
+            "rerank.max_candidates",
+            "rerank.gpu_layers",
+            "rerank.unload_after_sec",
+        ] {
+            assert_eq!(get(key).level, SettingLevel::Detail, "{key}");
+        }
+        assert!(validate_value(get("rerank.weight"), &SettingValue::Float(10.0)).is_ok());
+        assert!(validate_value(get("rerank.weight"), &SettingValue::Float(10.1)).is_err());
+        assert!(validate_value(get("rerank.max_candidates"), &SettingValue::Int(0)).is_err());
+        assert!(validate_value(get("rerank.max_candidates"), &SettingValue::Int(32)).is_ok());
+        assert!(
+            validate_value(
+                get("rerank.prompt_format"),
+                &SettingValue::Text("zenz".into())
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_value(get("rerank.prompt_format"), &SettingValue::Text("x".into())).is_err()
+        );
+        let r = apply_changes(
+            None,
+            &[
+                set("rerank.enabled", SettingValue::Bool(true)),
+                set("rerank.prompt_format", SettingValue::Text("chatml".into())),
+                set("rerank.weight", SettingValue::Float(2.0)),
+            ],
+        )
+        .unwrap();
+        let (c, issues) = crate::parse(&r.source).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(c.rerank.enabled);
+        assert_eq!(c.rerank.prompt_format, crate::RerankPromptFormat::Chatml);
+        assert_eq!(c.rerank.weight, 2.0);
     }
 
     #[test]

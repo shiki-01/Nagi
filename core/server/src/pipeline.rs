@@ -21,7 +21,7 @@ use nagi_engine::{
     BackendCandidate, BackendSegment, BackendSentence, CommitContext, Completion,
     ConversionBackend, TypingHint,
 };
-use nagi_infer::{ConversionModel, ConvertRequest};
+use nagi_infer::{CandidateReranker, ConversionModel, ConvertRequest, RerankRequest};
 use nagi_learn::context_hash;
 use nagi_protocol::methods::NotifyLevel;
 use nagi_protocol::view::CandidateSource;
@@ -256,6 +256,12 @@ pub struct Pipeline {
     /// 処理中のセッションで学習を使ってよいか（`set_session_context` で engine が毎回伝える。
     /// secure input・停止アプリ・設定で無効なら `false`）。既定は `true`（engine を介さない利用向け）
     learning_scope: AtomicBool,
+    /// 処理中のセッションが secure input か（`set_session_context` で記録。再ランクを止める）
+    secure_input: AtomicBool,
+    /// 候補の再ランク器（`[rerank]` が有効で、モデルが設定されているときだけ入る）
+    reranker: RwLock<Option<Arc<dyn CandidateReranker>>>,
+    /// 再ランクの取り消し信号（`cancel_pending` で立て、再ランクの開始時に下ろす）
+    rerank_cancel: nagi_infer::CancelFlag,
     /// 同期の LLM 待ち（`llm_convert`）の試行数と、`sync_budget` 超過で打ち切った数（診断用。
     /// `nagi-eval` 等が `sync_timeout_stats` で読む。実運用の挙動は変えない）
     sync_attempts: AtomicU64,
@@ -339,9 +345,69 @@ impl Pipeline {
             loanword: None,
             suppressions: RwLock::new(Arc::new(crate::suppress::Suppressions::empty())),
             learning_scope: AtomicBool::new(true),
+            secure_input: AtomicBool::new(false),
+            reranker: RwLock::new(None),
+            rerank_cancel: Arc::new(AtomicBool::new(false)),
             sync_attempts: AtomicU64::new(0),
             sync_timeouts: AtomicU64::new(0),
         }
+    }
+
+    /// 候補の再ランク器を差し込む（`None` で外す）。実際に使うかは `[rerank] enabled` と
+    /// [`CandidateReranker::is_ready`] で決まる
+    pub fn set_reranker(&self, reranker: Option<Arc<dyn CandidateReranker>>) {
+        *self
+            .reranker
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = reranker;
+    }
+
+    /// 先頭 `max_candidates` 件を再ランクの重み付きスコアで並べ替える。再ランクが無効・未準備・
+    /// secure input 中・失敗・取り消しのときは何もしない（元の順位のまま）
+    fn rerank_head<T>(
+        &self,
+        reading: &str,
+        left_context: &str,
+        items: &mut Vec<T>,
+        surface_of: impl Fn(&T) -> String,
+    ) {
+        let t = self.runtime.tunables();
+        if !t.rerank_enabled
+            || t.rerank_weight <= 0.0
+            || items.len() < 2
+            || self.secure_input.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some(reranker) = self
+            .reranker
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        if !reranker.is_ready() {
+            return;
+        }
+        let n = t.rerank_max_candidates.min(items.len());
+        self.rerank_cancel.store(false, Ordering::SeqCst);
+        let req = RerankRequest {
+            left_context: left_context.to_string(),
+            reading: reading.to_string(),
+            candidates: items[..n].iter().map(&surface_of).collect(),
+            cancel: Some(self.rerank_cancel.clone()),
+        };
+        let Ok(scores) = reranker.score_candidates(&req) else {
+            return;
+        };
+        if scores.len() != n || self.rerank_cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let order = rerank_order(&scores, t.rerank_weight);
+        let mut head: Vec<Option<T>> = items.drain(..n).map(Some).collect();
+        let reordered: Vec<T> = order.iter().filter_map(|&i| head[i].take()).collect();
+        items.splice(0..0, reordered);
     }
 
     /// 学習の参照・記録を許す状況かの判定の入口（`Runtime::learning_allowed` に委ねる）。
@@ -1328,6 +1394,10 @@ impl Pipeline {
                             .is_some_and(|r| sup.contains(r, &c.surface)))
             });
         }
+        // 文脈つきの再ランク（入力中の軽い経路では使わない）
+        if !light {
+            self.rerank_head(reading, left_context, &mut out, |c| c.surface.clone());
+        }
         truncate_keeping_fuzzy(&mut out, limit);
         out
     }
@@ -1397,6 +1467,7 @@ impl Pipeline {
 
 impl ConversionBackend for Pipeline {
     fn cancel_pending(&self) {
+        self.rerank_cancel.store(true, Ordering::SeqCst);
         if let Some(llm) = self.llm.get() {
             llm.state.cancel_all();
         }
@@ -1409,6 +1480,7 @@ impl ConversionBackend for Pipeline {
     fn set_session_context(&self, ctx: &CommitContext<'_>) {
         self.learning_scope
             .store(self.learning_ok(ctx), Ordering::Relaxed);
+        self.secure_input.store(ctx.secure_input, Ordering::Relaxed);
     }
 
     fn take_completions(&self) -> Vec<Completion> {
@@ -1856,8 +1928,27 @@ impl ConversionBackend for Pipeline {
             }
         }
 
+        self.rerank_head(reading, left_context, &mut out, |s| {
+            s.segments.iter().map(|g| g.surface.as_str()).collect()
+        });
         out
     }
+}
+
+/// 順位ペナルティ（1 位置あたりの対数尤度換算）。再ランクのスコア差がこれより小さいときは元の順位を保つ
+const RERANK_RANK_PRIOR: f64 = 0.1;
+
+/// 再ランクのスコア（大きいほど良い）と元の順位から、並べ替え後の元インデックス列を返す。
+/// `weight * score - 元の順位 * RERANK_RANK_PRIOR` の降順（同点は元の順位）。有限でないスコアは最低扱い
+fn rerank_order(scores: &[f32], weight: f64) -> Vec<usize> {
+    let key = |i: usize| {
+        let s = f64::from(scores[i]);
+        let s = if s.is_finite() { s } else { -1.0e3 };
+        weight * s - RERANK_RANK_PRIOR * i as f64
+    };
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| key(b).total_cmp(&key(a)));
+    order
 }
 
 /// 文全体の候補を、最終表記（文節の表記の連結）が未出のときだけ `out` に足す。
@@ -1934,5 +2025,34 @@ mod stale_tests {
         let b = s.next_request();
         assert!(b > a);
         assert_eq!(s.latest_request(), b);
+    }
+}
+
+#[cfg(test)]
+mod rerank_order_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_order_when_scores_are_close_or_weight_small() {
+        // 差が順位ペナルティ（0.1/位）より小さければ元の順位
+        assert_eq!(rerank_order(&[-1.00, -1.05, -1.02], 1.0), vec![0, 1, 2]);
+        assert_eq!(rerank_order(&[-5.0, -1.0, -3.0], 0.01), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn large_gap_overrides_the_prior_and_weight_scales_it() {
+        assert_eq!(rerank_order(&[-5.0, -1.0, -3.0], 1.0), vec![1, 2, 0]);
+        // 重みが大きいほどスコア差が効く
+        assert_eq!(rerank_order(&[-1.0, -1.2], 1.0), vec![0, 1]);
+        assert_eq!(rerank_order(&[-1.0, -1.2], 10.0), vec![0, 1]);
+        assert_eq!(rerank_order(&[-1.2, -1.0], 1.0), vec![1, 0]);
+    }
+
+    #[test]
+    fn non_finite_scores_sink_but_stay_stable() {
+        assert_eq!(
+            rerank_order(&[f32::NEG_INFINITY, -2.0, f32::NAN], 1.0),
+            vec![1, 0, 2]
+        );
     }
 }

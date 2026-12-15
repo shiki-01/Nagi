@@ -541,6 +541,9 @@ impl Server {
                     if let Some(style) = &self.style_config {
                         style.update(&config.style);
                     }
+                    if let Some(reranker) = &self.reload.reranker {
+                        reranker.update(&config.rerank);
+                    }
                     self.runtime.set_config_state(Some(path.clone()), false);
                     if config.conversion.model != self.reload.applied_model {
                         self.runtime.push_event(crate::runtime::Event {

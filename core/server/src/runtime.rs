@@ -119,6 +119,12 @@ pub struct Tunables {
     pub next_word_enabled: bool,
     /// `predict.next_word_llm`（次語予測が足りないときに変換用 LLM で直前文脈の続きを補完するか）
     pub next_word_llm: bool,
+    /// `rerank.enabled`（候補の再ランク）
+    pub rerank_enabled: bool,
+    /// `rerank.weight`
+    pub rerank_weight: f64,
+    /// `rerank.max_candidates`
+    pub rerank_max_candidates: usize,
     /// 学習しないアプリの識別子
     pub disabled_apps: Vec<String>,
     /// 候補の出所の優先順（`ranking.source_order`）
@@ -203,6 +209,9 @@ impl Tunables {
             learning_enabled: config.learning.enabled,
             next_word_enabled: config.predict.next_word,
             next_word_llm: config.predict.next_word_llm,
+            rerank_enabled: config.rerank.enabled,
+            rerank_weight: config.rerank.weight,
+            rerank_max_candidates: config.rerank.max_candidates as usize,
             disabled_apps: config.learning.disabled_apps.clone(),
             ranking: config
                 .ranking

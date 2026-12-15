@@ -373,6 +373,8 @@ pub struct Reloadable {
     pub cli_sync_budget_ms: Option<u64>,
     /// 起動時に使った変換モデルの指定（変更は次回起動時に反映）
     pub applied_model: Option<String>,
+    /// 設定の再読み込みで `[rerank]` を反映する先
+    pub reranker: Option<Arc<crate::rerank::ConfiguredReranker>>,
     config_stamp: Option<SystemTime>,
     dict_stamp: (usize, Option<SystemTime>),
     misspellings_stamp: Option<SystemTime>,
@@ -392,6 +394,7 @@ impl Reloadable {
             dict: None,
             cli_sync_budget_ms: None,
             applied_model: None,
+            reranker: None,
             config_stamp: None,
             dict_stamp: (0, None),
             misspellings_stamp: None,
@@ -814,6 +817,11 @@ pub fn build_with_loader(options: &ServerOptions, loader: Option<ModelLoader>) -
 
     let applied_model = config.conversion.model.clone();
     let mut pipeline = Pipeline::new(dict.clone(), model, runtime.clone());
+    // 候補の再ランク（`[rerank]`。無効・モデル未設定なら未準備のまま何もしない）
+    let reranker = Arc::new(crate::rerank::ConfiguredReranker::new(&config.rerank));
+    pipeline.set_reranker(Some(
+        reranker.clone() as Arc<dyn nagi_infer::CandidateReranker>
+    ));
     // 曖昧入力の誤り辞書（同梱 + `<user_dir>/misspellings.tsv`）
     let misspellings_path = user_dir
         .as_ref()
@@ -907,6 +915,7 @@ pub fn build_with_loader(options: &ServerOptions, loader: Option<ModelLoader>) -
         dict,
         cli_sync_budget_ms: options.sync_budget_ms,
         applied_model,
+        reranker: Some(reranker),
         ..Reloadable::detached()
     };
     reload.mark_read();

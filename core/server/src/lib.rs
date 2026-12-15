@@ -40,6 +40,7 @@ pub mod keymap_tools;
 pub mod learning;
 pub mod misspell;
 pub mod pipeline;
+pub mod rerank;
 pub mod runtime;
 pub mod server;
 pub mod settings;

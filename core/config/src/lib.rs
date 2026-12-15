@@ -1164,6 +1164,64 @@ pub struct StyleActionDef {
     pub model: Option<String>,
 }
 
+/// 再ランク用プロンプトの形式（`[rerank] prompt_format`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RerankPromptFormat {
+    /// 左文脈の続きとして候補を素の文章で与える（Laya 系・一般の因果 LM）。
+    #[default]
+    Plain,
+    /// zenz 形式（`U+EE00` 読み `U+EE01` … の特殊トークン構造）。
+    Zenz,
+    /// ChatML 形式（Qwen 系の chat テンプレート）。
+    Chatml,
+}
+
+impl RerankPromptFormat {
+    /// 設定ファイル上の文字列表現。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Zenz => "zenz",
+            Self::Chatml => "chatml",
+        }
+    }
+}
+
+/// 候補の再ランク（小型 LM による文脈再採点）のセクション（`[rerank]`。設計書 §4.5・§4.8）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RerankSection {
+    /// 再ランクを有効にするか。既定: false。
+    pub enabled: bool,
+    /// 再ランク用 GGUF モデルのパス（`~` 展開可）。空なら無効。既定: 空。
+    pub model_path: String,
+    /// プロンプト形式。既定: plain。
+    pub prompt_format: RerankPromptFormat,
+    /// 再ランクスコアの重み（0.0〜10.0）。0 なら元の順位のまま。既定: 1.0。
+    pub weight: f64,
+    /// 再ランクに掛ける上位候補の最大数（1〜32）。既定: 8。
+    pub max_candidates: u32,
+    /// GPU へオフロードする層数（0〜999）。既定: 0。
+    pub gpu_layers: u32,
+    /// 最後の使用からこの秒数アイドルが続いたらモデルを解放する（0〜86400。0 なら解放しない）。既定: 300。
+    pub unload_after_sec: u64,
+}
+
+impl Default for RerankSection {
+    fn default() -> Self {
+        RerankSection {
+            enabled: false,
+            model_path: String::new(),
+            prompt_format: RerankPromptFormat::Plain,
+            weight: 1.0,
+            max_candidates: 8,
+            gpu_layers: 0,
+            unload_after_sec: 300,
+        }
+    }
+}
+
 /// スタイル変換のセクション（`[style]`。Phase 4）。
 ///
 /// 設計書 §4.12 の `[[style]]` は、モデルの設定と同居させるため `[[style.actions]]` として持つ。
@@ -1390,6 +1448,8 @@ pub struct Config {
     pub windows: WindowsSection,
     /// スタイル変換セクション。
     pub style: StyleSection,
+    /// 候補の再ランクセクション。
+    pub rerank: RerankSection,
 }
 
 impl Config {
@@ -1427,6 +1487,32 @@ impl Config {
             errors.push(format!(
                 "style.gpu_layers は 0 から 999 の間である必要があります: {}",
                 self.style.gpu_layers
+            ));
+        }
+
+        // [rerank]
+        if !(0.0..=10.0).contains(&self.rerank.weight) {
+            errors.push(format!(
+                "rerank.weight は 0.0 から 10.0 の間である必要があります: {}",
+                self.rerank.weight
+            ));
+        }
+        if !(1..=32).contains(&self.rerank.max_candidates) {
+            errors.push(format!(
+                "rerank.max_candidates は 1 から 32 の間である必要があります: {}",
+                self.rerank.max_candidates
+            ));
+        }
+        if self.rerank.gpu_layers > 999 {
+            errors.push(format!(
+                "rerank.gpu_layers は 0 から 999 の間である必要があります: {}",
+                self.rerank.gpu_layers
+            ));
+        }
+        if self.rerank.unload_after_sec > 86400 {
+            errors.push(format!(
+                "rerank.unload_after_sec は 0 から 86400 の間である必要があります: {}",
+                self.rerank.unload_after_sec
             ));
         }
 
@@ -1654,6 +1740,7 @@ const KNOWN_KEYS: &[&str] = &[
     "apps",
     "windows",
     "style",
+    "rerank",
 ];
 
 /// `[input.fuzzy]` の既知キー。
@@ -1741,6 +1828,15 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
         "snippet" => &["enabled"],
         "keymap" => &["preset", "composing", "converting"],
         "update" => &["auto_check", "check_url"],
+        "rerank" => &[
+            "enabled",
+            "model_path",
+            "prompt_format",
+            "weight",
+            "max_candidates",
+            "gpu_layers",
+            "unload_after_sec",
+        ],
         "style" => &[
             "model_path",
             "unload_after_sec",
@@ -2253,6 +2349,53 @@ foo = 42
                 .iter()
                 .any(|e| e.contains("style.gpu_layers"))
         );
+    }
+
+    #[test]
+    fn rerank_defaults_parse_and_validate() {
+        let config = Config::default();
+        assert!(!config.rerank.enabled);
+        assert!(config.rerank.model_path.is_empty());
+        assert_eq!(config.rerank.prompt_format, RerankPromptFormat::Plain);
+        assert_eq!(config.rerank.weight, 1.0);
+        assert_eq!(config.rerank.max_candidates, 8);
+        assert_eq!(config.rerank.gpu_layers, 0);
+        assert_eq!(config.rerank.unload_after_sec, 300);
+        assert!(config.validate().is_empty());
+
+        let (config, issues) = parse(
+            "[rerank]\nenabled = true\nmodel_path = \"~/m.gguf\"\nprompt_format = \"chatml\"\nweight = 2.5\nmax_candidates = 4\ngpu_layers = 10\nunload_after_sec = 0\n",
+        )
+        .unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(config.rerank.enabled);
+        assert_eq!(config.rerank.prompt_format, RerankPromptFormat::Chatml);
+        assert_eq!(config.rerank.prompt_format.as_str(), "chatml");
+        assert_eq!(config.rerank.max_candidates, 4);
+        assert!(config.validate().is_empty());
+
+        // 未知キーは警告になる
+        let (_, issues) = parse("[rerank]\nbogus = 1\n").unwrap();
+        assert!(!issues.is_empty());
+
+        for (edit, key) in [
+            (
+                (|c: &mut Config| c.rerank.weight = 10.5) as fn(&mut Config),
+                "rerank.weight",
+            ),
+            (|c| c.rerank.weight = -0.1, "rerank.weight"),
+            (|c| c.rerank.max_candidates = 0, "rerank.max_candidates"),
+            (|c| c.rerank.max_candidates = 33, "rerank.max_candidates"),
+            (|c| c.rerank.gpu_layers = 1000, "rerank.gpu_layers"),
+            (
+                |c| c.rerank.unload_after_sec = 86401,
+                "rerank.unload_after_sec",
+            ),
+        ] {
+            let mut c = Config::default();
+            edit(&mut c);
+            assert!(c.validate().iter().any(|e| e.contains(key)), "{key}");
+        }
     }
 
     #[test]
