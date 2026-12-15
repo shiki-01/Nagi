@@ -1048,4 +1048,6 @@ fn data_install_separates_invalid_requests_from_unavailable_ones() {
     ));
     assert_eq!(post(&mut app, r#"{"model":"../x"}"#), 400);
     assert_eq!(post(&mut app, r#"{"model":"small"}"#), 409);
+    assert_eq!(post(&mut app, r#"{"model":"style-standard"}"#), 409);
+    assert_eq!(post(&mut app, r#"{"model":"style-light"}"#), 409);
 }

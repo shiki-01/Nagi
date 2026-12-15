@@ -19,6 +19,26 @@ pub fn model_arg(choice: &str) -> Option<&'static str> {
     }
 }
 
+/// 取得できるスタイル変換モデル（`--preset`）
+pub fn style_preset_arg(choice: &str) -> Option<&'static str> {
+    match choice {
+        "style-standard" => Some("standard"),
+        "style-light" => Some("light"),
+        _ => None,
+    }
+}
+
+enum InstallTarget {
+    Data(&'static str),
+    Style(&'static str),
+}
+
+fn install_target(choice: &str) -> Option<InstallTarget> {
+    model_arg(choice)
+        .map(InstallTarget::Data)
+        .or_else(|| style_preset_arg(choice).map(InstallTarget::Style))
+}
+
 /// ファイル名から種類を決める（変換モデル `zenz-*` / スタイル変換モデル `Qwen*` / その他）
 fn model_kind(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
@@ -115,6 +135,7 @@ pub fn progress_message(line: &str) -> Option<String> {
         "dict_fetch" => "辞書を取得しています",
         "dict_build" => "辞書を組み立てています",
         "model_fetch" | "model" => "モデルを取得しています",
+        "style_model_fetch" => "スタイル変換モデルを取得しています",
         "error" => "失敗しました",
         _ => "取得しています",
     };
@@ -179,7 +200,7 @@ impl DataInstaller {
     /// 取得を始める。指定が不正なら [`StartError::InvalidModel`]、実行中・置き場が未定・起動できないなら
     /// [`StartError::Unavailable`]（どちらも画面に出す文言つき）
     pub fn start(&self, model: &str) -> Result<(), StartError> {
-        let model = model_arg(model).ok_or(StartError::InvalidModel)?;
+        let target = install_target(model).ok_or(StartError::InvalidModel)?;
         let dir = self.data_dir.clone().ok_or_else(|| {
             StartError::Unavailable(
                 "データの置き場が決まっていません（--data-dir か NAGI_DATA_DIR）".to_owned(),
@@ -198,10 +219,21 @@ impl DataInstaller {
             };
         }
         let mut command = Command::new(&self.exe);
+        match target {
+            InstallTarget::Data(m) => {
+                command
+                    .args(["--install-data", "--data-dir"])
+                    .arg(&dir)
+                    .args(["--model", m]);
+            }
+            InstallTarget::Style(preset) => {
+                command
+                    .args(["--install-style-model", "--data-dir"])
+                    .arg(&dir)
+                    .args(["--preset", preset]);
+            }
+        }
         command
-            .args(["--install-data", "--data-dir"])
-            .arg(&dir)
-            .args(["--model", model])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -290,6 +322,9 @@ mod tests {
     fn model_choices_are_a_fixed_set() {
         assert_eq!(model_arg("small"), Some("small"));
         assert_eq!(model_arg("none"), Some("none"));
+        assert_eq!(style_preset_arg("style-standard"), Some("standard"));
+        assert_eq!(style_preset_arg("style-light"), Some("light"));
+        assert_eq!(style_preset_arg("small"), None);
         assert_eq!(model_arg("../x"), None);
         assert_eq!(model_arg(""), None);
     }
@@ -330,6 +365,10 @@ mod tests {
         assert_eq!(
             progress_message(r#"{"stage":"dict_fetch","file":"a"}"#).as_deref(),
             Some("辞書を取得しています")
+        );
+        assert_eq!(
+            progress_message(r#"{"stage":"style_model_fetch","bytes":0,"total":100}"#).as_deref(),
+            Some("スタイル変換モデルを取得しています")
         );
         assert_eq!(progress_message("not json"), None);
     }
@@ -413,5 +452,48 @@ mod tests {
             ),
             Some(PathBuf::from("/explicit"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn style_model_install_invokes_imserver_with_preset() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nagi-data-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-imserver");
+        let args_log = dir.join("args.txt");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\n' \"$@\" > '{}'\nprintf '{{\"stage\":\"style_model_fetch\",\"bytes\":0,\"total\":10}}\n'\nprintf '{{\"stage\":\"done\",\"changed\":true}}\n'\n",
+                args_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let installer = DataInstaller::new(script, Some(dir.clone()));
+        installer.start("style-light").unwrap();
+        for _ in 0..100 {
+            if matches!(installer.state(), InstallState::Done) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(installer.state(), InstallState::Done);
+        let logged = std::fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "--install-style-model",
+                "--data-dir",
+                dir.to_str().unwrap(),
+                "--preset",
+                "light",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

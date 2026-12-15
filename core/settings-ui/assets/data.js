@@ -67,7 +67,8 @@
       statusEl,
       el("p", { "class": "muted", text: "辞書（Mozc OSS 辞書）と変換モデルは、ここから取得できます（ネットワークに接続します。取得済みのファイルは再利用されます）。" }),
       el("div", { "class": "buttons" }, [btn("辞書と変換モデル（標準）を取得", "small"), btn("辞書と軽量モデルを取得", "xsmall"), btn("辞書だけを取得", "none")]),
-      el("p", { "class": "muted small", text: "スタイル変換モデル（Qwen2.5-1.5B / 0.5B）は、いまのところここからは取得できません。配置先は上の「models」フォルダです（docs/style-model-eval.md）。" }),
+      el("p", { "class": "muted small", text: "スタイル変換モデル（Qwen2.5-1.5B / 0.5B）もここから取得できます（上の「models」フォルダへ保存され、[style] の model_path で指定できます）。" }),
+      el("div", { "class": "buttons" }, [btn("スタイル変換モデル（標準 1.5B）を取得", "style-standard"), btn("スタイル変換モデル（軽量 0.5B）を取得", "style-light")]),
       result
     ]);
     refresh();
