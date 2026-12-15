@@ -64,6 +64,15 @@ impl State {
     }
 }
 
+/// モデルの作り直しが要る変更か（読み込みに関わる項目だけを比べる）
+fn needs_rebuild(old: &RerankSection, new: &RerankSection) -> bool {
+    old.enabled != new.enabled
+        || old.model_path != new.model_path
+        || old.prompt_format != new.prompt_format
+        || old.gpu_layers != new.gpu_layers
+        || old.unload_after_sec != new.unload_after_sec
+}
+
 impl ConfiguredReranker {
     /// 設定 `section` に従う再ランク器を作る（モデルは最初の採点で読み込む）
     pub fn new(section: &RerankSection) -> Self {
@@ -78,8 +87,11 @@ impl ConfiguredReranker {
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.section != *section {
+        if needs_rebuild(&state.section, section) {
             *state = State::new(section);
+        } else {
+            // weight / max_candidates はパイプライン側（Tunables）の値なので、モデルは触らない
+            state.section = section.clone();
         }
     }
 }
@@ -143,6 +155,30 @@ mod tests {
         r.update(&section);
         r.update(&RerankSection::default());
         assert!(!r.is_ready());
+    }
+
+    #[test]
+    fn only_load_related_fields_trigger_rebuild() {
+        let base = RerankSection::default();
+        let with = |f: fn(&mut RerankSection)| {
+            let mut s = base.clone();
+            f(&mut s);
+            s
+        };
+        assert!(!needs_rebuild(&base, &with(|s| s.weight = 3.0)));
+        assert!(!needs_rebuild(&base, &with(|s| s.max_candidates = 4)));
+        assert!(needs_rebuild(&base, &with(|s| s.enabled = true)));
+        assert!(needs_rebuild(&base, &with(|s| s.model_path = "m".into())));
+        assert!(needs_rebuild(&base, &with(|s| s.gpu_layers = 1)));
+        assert!(needs_rebuild(&base, &with(|s| s.unload_after_sec = 1)));
+        assert!(needs_rebuild(
+            &base,
+            &with(|s| s.prompt_format = nagi_config::RerankPromptFormat::Zenz)
+        ));
+        // 重みだけの更新でも、保持する設定は新しい値になる
+        let r = ConfiguredReranker::new(&base);
+        r.update(&with(|s| s.weight = 3.0));
+        assert_eq!(r.state.read().unwrap().section.weight, 3.0);
     }
 
     #[test]

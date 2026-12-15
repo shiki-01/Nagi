@@ -161,3 +161,37 @@ fn cancel_pending_discards_nothing_when_idle() {
     p.cancel_pending();
     assert_eq!(surfaces(&p)[0], "後援");
 }
+
+#[test]
+fn disabled_app_suppresses_rerank() {
+    let runtime = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        true,
+        Tunables {
+            rerank_enabled: true,
+            rerank_weight: 1.0,
+            rerank_max_candidates: 8,
+            disabled_apps: vec!["com.example.secret".to_string()],
+            ..Tunables::default()
+        },
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let p = Pipeline::new(Some(dict()), None, runtime);
+    let mock = favor("後援");
+    p.set_reranker(Some(mock.clone() as Arc<dyn CandidateReranker>));
+    let ctx = |app: &'static str| CommitContext {
+        session_id: "s",
+        app_id: Some(app),
+        secure_input: false,
+    };
+    p.set_session_context(&ctx("com.example.secret"));
+    assert_eq!(surfaces(&p)[0], "公園");
+    assert_eq!(mock.calls(), 0);
+    p.set_session_context(&ctx("com.example.other"));
+    assert_eq!(surfaces(&p)[0], "後援");
+}

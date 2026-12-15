@@ -260,8 +260,11 @@ pub struct Pipeline {
     secure_input: AtomicBool,
     /// 候補の再ランク器（`[rerank]` が有効で、モデルが設定されているときだけ入る）
     reranker: RwLock<Option<Arc<dyn CandidateReranker>>>,
-    /// 再ランクの取り消し信号（`cancel_pending` で立て、再ランクの開始時に下ろす）
-    rerank_cancel: nagi_infer::CancelFlag,
+    /// 処理中のセッションのアプリが学習停止アプリか（`set_session_context` で記録。再ランクを止める）
+    disabled_app: AtomicBool,
+    /// 実行中の再ランクの世代と取り消し信号。要求ごとに新しい信号を発行し、`cancel_pending` が
+    /// 現在のものを立てる（別の要求が前の要求の取り消しを打ち消さない）
+    rerank_cancel: Mutex<(u64, nagi_infer::CancelFlag)>,
     /// 同期の LLM 待ち（`llm_convert`）の試行数と、`sync_budget` 超過で打ち切った数（診断用。
     /// `nagi-eval` 等が `sync_timeout_stats` で読む。実運用の挙動は変えない）
     sync_attempts: AtomicU64,
@@ -347,7 +350,8 @@ impl Pipeline {
             learning_scope: AtomicBool::new(true),
             secure_input: AtomicBool::new(false),
             reranker: RwLock::new(None),
-            rerank_cancel: Arc::new(AtomicBool::new(false)),
+            disabled_app: AtomicBool::new(false),
+            rerank_cancel: Mutex::new((0, Arc::new(AtomicBool::new(false)))),
             sync_attempts: AtomicU64::new(0),
             sync_timeouts: AtomicU64::new(0),
         }
@@ -376,6 +380,7 @@ impl Pipeline {
             || t.rerank_weight <= 0.0
             || items.len() < 2
             || self.secure_input.load(Ordering::Relaxed)
+            || self.disabled_app.load(Ordering::Relaxed)
         {
             return;
         }
@@ -391,17 +396,31 @@ impl Pipeline {
             return;
         }
         let n = t.rerank_max_candidates.min(items.len());
-        self.rerank_cancel.store(false, Ordering::SeqCst);
+        let (generation, cancel) = {
+            let mut cur = self
+                .rerank_cancel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // 前の要求が残っていれば止める
+            cur.1.store(true, Ordering::SeqCst);
+            *cur = (cur.0 + 1, Arc::new(AtomicBool::new(false)));
+            (cur.0, cur.1.clone())
+        };
         let req = RerankRequest {
             left_context: left_context.to_string(),
             reading: reading.to_string(),
             candidates: items[..n].iter().map(&surface_of).collect(),
-            cancel: Some(self.rerank_cancel.clone()),
+            cancel: Some(cancel.clone()),
         };
         let Ok(scores) = reranker.score_candidates(&req) else {
             return;
         };
-        if scores.len() != n || self.rerank_cancel.load(Ordering::SeqCst) {
+        let current = self
+            .rerank_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        if scores.len() != n || cancel.load(Ordering::SeqCst) || current != generation {
             return;
         }
         let order = rerank_order(&scores, t.rerank_weight);
@@ -1467,7 +1486,11 @@ impl Pipeline {
 
 impl ConversionBackend for Pipeline {
     fn cancel_pending(&self) {
-        self.rerank_cancel.store(true, Ordering::SeqCst);
+        self.rerank_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .store(true, Ordering::SeqCst);
         if let Some(llm) = self.llm.get() {
             llm.state.cancel_all();
         }
@@ -1481,6 +1504,10 @@ impl ConversionBackend for Pipeline {
         self.learning_scope
             .store(self.learning_ok(ctx), Ordering::Relaxed);
         self.secure_input.store(ctx.secure_input, Ordering::Relaxed);
+        let disabled = ctx
+            .app_id
+            .is_some_and(|a| self.runtime.tunables().disabled_apps.iter().any(|d| d == a));
+        self.disabled_app.store(disabled, Ordering::Relaxed);
     }
 
     fn take_completions(&self) -> Vec<Completion> {

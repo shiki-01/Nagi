@@ -206,6 +206,7 @@ mod llama {
     use llama_cpp_2::model::{AddBos, LlamaModel};
     use std::num::NonZeroU32;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
@@ -230,6 +231,8 @@ mod llama {
         kind: RerankPromptKind,
         gpu_layers: u32,
         unload_after: Duration,
+        /// 解放の待機スレッドが動いているか（同時に 1 本まで）
+        watching: AtomicBool,
     }
 
     impl Inner {
@@ -261,6 +264,7 @@ mod llama {
                     kind,
                     gpu_layers,
                     unload_after,
+                    watching: AtomicBool::new(false),
                 }),
             }
         }
@@ -296,22 +300,40 @@ mod llama {
             }
         }
 
-        /// `unload_after` 後に、その間使われていなければモデルを解放する
+        /// 最後の使用から `unload_after` 後にモデルを解放する。待機スレッドは同時に 1 本だけで、
+        /// 起きたときに最後の使用時刻を見直し、まだ猶予があればその分だけ待ち直す
         fn schedule_unload(&self) {
-            if self.inner.unload_after.is_zero() {
+            if self.inner.unload_after.is_zero()
+                || self
+                    .inner
+                    .watching
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+            {
                 return;
             }
             let inner = Arc::downgrade(&self.inner);
             let wait = self.inner.unload_after;
             std::thread::spawn(move || {
-                std::thread::sleep(wait);
-                let Some(inner) = inner.upgrade() else { return };
-                let mut guard = inner.lock();
-                if guard
-                    .as_ref()
-                    .is_some_and(|s| s.last_used.elapsed() >= wait)
-                {
-                    *guard = None;
+                let mut sleep_for = wait;
+                loop {
+                    std::thread::sleep(sleep_for);
+                    let Some(inner) = inner.upgrade() else { return };
+                    let mut guard = inner.lock();
+                    let remaining = guard
+                        .as_ref()
+                        .map(|s| wait.saturating_sub(s.last_used.elapsed()));
+                    match remaining {
+                        Some(r) if !r.is_zero() => sleep_for = r,
+                        other => {
+                            if other.is_some() {
+                                *guard = None;
+                            }
+                            // フラグはスロットのロック中に下ろす（直後の採点が新しい待機を立てられる）
+                            inner.watching.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                    }
                 }
             });
         }
@@ -386,7 +408,15 @@ mod llama {
             .str_to_token(&prefix, AddBos::Always)
             .map_err(|e| InferError::Tokenize(format!("トークン化失敗: {e}")))?;
         if prefix_ids.is_empty() {
-            prefix_ids.push(model.token_bos());
+            // BOS を持たないモデルでは token_bos が負になる。無効なトークンは積まず、改行で代える
+            let bos = model.token_bos();
+            let fallback = if bos.0 >= 0 { bos } else { model.token_nl() };
+            if fallback.0 < 0 {
+                return Err(InferError::Tokenize(
+                    "プロンプトが空で、BOS・改行トークンもありません".to_string(),
+                ));
+            }
+            prefix_ids.push(fallback);
         }
         if prefix_ids.len() as u32 + 64 > N_CTX {
             return Err(InferError::Tokenize("左文脈が長すぎます".to_string()));
