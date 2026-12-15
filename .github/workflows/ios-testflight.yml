@@ -186,7 +186,7 @@ jobs:
           for BIN in "$APP_DIR/$APP_EXEC" "$APPEX_DIR/$APPEX_EXEC"; do
             echo "--- nm -u check: $BIN ---"
             NM_OUT=$(nm -u "$BIN")
-            if HITS=$(printf '%s\n' "$NM_OUT" | grep -iE 'rustls|ring'); then
+            if HITS=$(printf '%s\n' "$NM_OUT" | grep -iE 'rustls|ring_core|GFp_ring'); then
               echo "::warning::rustls/ring symbols detected in $BIN:"
               echo "$HITS"
             else

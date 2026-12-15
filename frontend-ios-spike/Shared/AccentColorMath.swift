@@ -38,10 +38,12 @@ enum AccentColorMath {
         (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
-    /// アクセント色の上に置く文字を白にするか（false なら黒）。白と黒のうちコントラストが高いほう
+    /// アクセント色の上に置く文字を白にするか（false なら黒）。
+    /// iOS システムブルー（`#007AFF`、白とのコントラスト比 約 4.0:1）など濃いアクセント上で白文字を選べるよう
+    /// WCAG AA 大文字/UI 部品基準（白との比 >= 3.0）を採用する。
     static func prefersWhiteForeground(hex: String) -> Bool {
         guard let c = rgb(hex: hex) else { return true }
         let l = relativeLuminance(r: c.r, g: c.g, b: c.b)
-        return contrastRatio(1, l) >= contrastRatio(0, l)
+        return contrastRatio(1, l) >= 3.0
     }
 }

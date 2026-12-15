@@ -11,7 +11,7 @@ import kotlin.math.sqrt
  * iOS の `GlideStrokeTracker`（`frontend-ios-spike/Keyboard/TouchLogic.swift`）と同じ規則。
  * 座標・距離の単位は px。しきい値は画面密度で換算して [Limits] に渡す。
  */
-internal object GlideGesture {
+object GlideGesture {
     /** コアへ送る点の最大数（`docs/glide-input.md`: 最大 2048 点） */
     const val MAX_POINTS = 2048
 

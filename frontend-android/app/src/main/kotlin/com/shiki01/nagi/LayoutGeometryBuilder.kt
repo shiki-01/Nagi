@@ -10,7 +10,7 @@ import org.json.JSONObject
  * 矩形は描画後に測った値（キー領域のローカル座標。左上が原点、単位 px）を [RectF] で受け取る。
  * 行・キーの比から計算し直さないので、描画と食い違わない。
  */
-internal object LayoutGeometryBuilder {
+object LayoutGeometryBuilder {
     /** キー 1 つの矩形 */
     data class KeyRect(val id: String, val label: String, val x: Double, val y: Double, val w: Double, val h: Double)
 
@@ -53,7 +53,7 @@ internal object LayoutGeometryBuilder {
      * 絵文字・領域が空のときは null（送らない）。
      * @param bounds キー ID → 測った矩形（測れていないキーは含めない）
      */
-    fun snapshot(layout: LayoutModel, bounds: Map<String, Bounds>, width: Double, height: Double): Snapshot? {
+    internal fun snapshot(layout: LayoutModel, bounds: Map<String, Bounds>, width: Double, height: Double): Snapshot? {
         if (layout.mode == LayoutMode.EMOJI) return null
         if (!(width > 0.0) || !(height > 0.0) || !width.isFinite() || !height.isFinite()) return null
         val letters = ArrayList<KeyRect>()
@@ -75,7 +75,7 @@ internal object LayoutGeometryBuilder {
      * `flick` キーの上下左右のフリック先が非英字 1 文字（数字・記号）のとき、コアへ伝える矩形。
      * 規約: `id = "flick:<up|down|left|right>:<英字>"`、`label` = フリックで出る 1 文字、矩形は元のキーと同じ
      */
-    fun flickRects(key: LayoutKey, letter: String, b: Bounds): List<KeyRect> {
+    internal fun flickRects(key: LayoutKey, letter: String, b: Bounds): List<KeyRect> {
         val a = key.action as? KeyAction.Flick ?: return emptyList()
         val texts = listOf(a.up, a.down, a.left, a.right)
         val out = ArrayList<KeyRect>()
@@ -90,7 +90,7 @@ internal object LayoutGeometryBuilder {
     }
 
     /** グライド入力の対象のレイアウトか。かなモードの QWERTY（英字 1 文字のキーが [MIN_GLIDE_LETTER_KEYS] 個以上）だけ */
-    fun supportsGlide(layout: LayoutModel): Boolean {
+    internal fun supportsGlide(layout: LayoutModel): Boolean {
         if (layout.mode != LayoutMode.KANA) return false
         return layout.rows.sumOf { r -> r.keys.count { letterLabel(it) != null } } >= MIN_GLIDE_LETTER_KEYS
     }
@@ -99,7 +99,7 @@ internal object LayoutGeometryBuilder {
      * `text` キー（`flick` キーは中央の文字、無ければ `label`）の文字が英字 1 文字ならその小文字。
      * シフト時の表示には依存しない
      */
-    fun letterLabel(key: LayoutKey): String? {
+    internal fun letterLabel(key: LayoutKey): String? {
         val source = when (val a = key.action) {
             is KeyAction.Text -> a.text.ifEmpty { key.label }
             is KeyAction.Flick -> a.center ?: key.label
