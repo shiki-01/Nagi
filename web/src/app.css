@@ -91,7 +91,15 @@ html {
   color: var(--fg);
   font-family: var(--font-sans);
   line-height: 1.8;
+  scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
+}
+
+/* ページ遷移（View Transitions API 対応ブラウザで静かなクロスフェード） */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 body {
@@ -200,6 +208,9 @@ code {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   * {
     transition: none !important;
     animation: none !important;

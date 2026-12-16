@@ -2,6 +2,7 @@
   import Meta from '$lib/components/Meta.svelte'
   import CodeExample from '$lib/components/site/CodeExample.svelte'
   import Minamo from '$lib/components/site/Minamo.svelte'
+  import { accordion } from '$lib/motion'
   import { RELEASES_URL, REPO_URL } from '$lib/site'
 
   type OsId = 'windows' | 'macos' | 'ios' | 'android' | 'linux'
@@ -195,10 +196,10 @@
     ここに <figure> で実画面セクションを追加する。台本デモや生成画像で代用しないこと。
   -->
 
-  <section class="wrap block" aria-labelledby="download">
+  <section class="wrap block" id="download" aria-labelledby="download-h">
     <header class="block-head">
       <p class="eyebrow">ダウンロード</p>
-      <h2 id="download"><span>お使いの環境で</span><span>試してみる</span></h2>
+      <h2 id="download-h"><span>お使いの環境で</span><span>試してみる</span></h2>
       <p class="block-lead">
         2026年12月16日時点の公開ベータです。実機未確認の機能・環境を含みます。初回導入時に辞書・変換モデル（約 150 MB）を配布元から取得します。既知の制限と復旧手順は<a href="/beta">外部テストについて</a>をご覧ください。
       </p>
@@ -219,7 +220,9 @@
     </div>
 
     <div class="primary-dl" role="tabpanel">
-      {#if selectedOs === 'windows'}
+      {#key selectedOs}
+        <div class="dl-panel">
+          {#if selectedOs === 'windows'}
         <div class="dl-head">
           <div>
             <h3 id="windows">Windows</h3>
@@ -250,7 +253,7 @@
             zip の SHA-256 は各リリースの <code>latest.json</code> で照合できます。0.1.16〜0.1.28 の主要機能は実機確認済み、0.1.29〜0.1.30 の新機能・ARM64・32bit（WoW64）・ARM64X は実機未確認です。
           </p>
         </div>
-        <details class="alt-install">
+        <details class="alt-install" use:accordion>
           <summary>ほかの入れ方（PowerShell 1 行・zip 手動導入）</summary>
           <p class="small">通常の PowerShell で実行します。CPU に合う最新 zip を取得し、SHA-256 を検証してから導入します（Mark of the Web が付かないため SmartScreen 警告は出ません）。</p>
           <CodeExample code={winInstall} />
@@ -317,7 +320,9 @@
         <p class="small">
           CI での実リンク・ステージングまで通過済みですが、実機（Fcitx5 環境）での導入・入力は未確認です。配布パッケージは未作成のため、ソースからビルドして検証できます。
         </p>
-      {/if}
+          {/if}
+        </div>
+      {/key}
     </div>
 
     <h3 class="sub-list-title" id="status">全 OS の配布・検証状況</h3>
@@ -389,10 +394,10 @@
     <p class="note">辞書（Mozc OSS 辞書）と変換モデル（zenz-v3.1）は配布元から取得します（iOS 版のみ辞書を同梱）。手動取得リンクは<a href="/support#models">サポート</a>にあります。</p>
   </section>
 
-  <section class="wrap block" aria-labelledby="features">
+  <section class="wrap block" id="features" aria-labelledby="features-h">
     <header class="block-head">
       <p class="eyebrow">特徴</p>
-      <h2 id="features"><span>読みは保ち、</span><span>表記だけを映す</span></h2>
+      <h2 id="features-h"><span>読みは保ち、</span><span>表記だけを映す</span></h2>
       <p class="block-lead">
         Nagi が重視しているのは、次の 3 点です。内部では打った読み（ひらがな）が常に元の情報で、漢字まじりの表記はその写しとして扱います。
       </p>
@@ -426,10 +431,10 @@
     <p class="note">見本は仕組みのイメージです。使える機能は OS によって異なります（iOS のスタイル変換実行 UI は未実装です）。</p>
   </section>
 
-  <section class="wrap block" aria-labelledby="capabilities">
+  <section class="wrap block" id="capabilities" aria-labelledby="capabilities-h">
     <header class="block-head">
       <p class="eyebrow">機能一覧</p>
-      <h2 id="capabilities">日常の入力を支える機能</h2>
+      <h2 id="capabilities-h">日常の入力を支える機能</h2>
       <p class="block-lead">
         変換・予測・学習・辞書・バックアップまで、すべて端末内で動きます。一部機能は OS ごとに実機確認を進めています。
       </p>
@@ -579,7 +584,7 @@
     </header>
     <div class="faq">
       {#each faqs as f (f.id)}
-        <details id={f.id}>
+        <details id={f.id} use:accordion>
           <summary>{f.q}</summary>
           <p>{f.a}</p>
         </details>
@@ -654,6 +659,7 @@
   /* ---- 各節の共通 ---- */
   .block {
     padding-top: clamp(72px, 10vw, 128px);
+    scroll-margin-top: 32px;
   }
   .block-head {
     display: grid;
@@ -726,6 +732,19 @@
   .primary-dl {
     padding: 28px 0 32px;
     border-bottom: 1px solid var(--line-strong);
+  }
+  .dl-panel {
+    animation: panel-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
   .dl-head {
     display: flex;
