@@ -18,7 +18,7 @@ App Store Connect の画面名・文言は変わるため、操作時に最新�
 
 | # | 内容 | 理由 | 所要 |
 |---|---|---|---|
-| 1 | **フルアクセス OFF で漢字変換できるか実機確認**（`ios-device-checklist.md` §5.6(a)） | 審査メモと `/privacy`・`/support` の文面（「許可しなくても変換できる / できない」）をこの結果で確定する。ガイドライン 4.4.1 に直結 | 5 分 |
+| 1 | ~~**フルアクセス OFF で漢字変換できるか実機確認**~~ 確認済み（2026-12-16、OFF でも動作）。（`ios-device-checklist.md` §5.6(a)） | 審査メモと `/privacy`・`/support` の文面（「許可しなくても変換できる / できない」）をこの結果で確定する。ガイドライン 4.4.1 に直結 | 5 分 |
 | 2 | 審査メモ（§3.3）の `[...]` を確認結果で埋めて削除 | 確認していないことを断定で書かない | 10 分 |
 | 3 | **フィードバック用メールアドレスと連絡先（名・姓・電話・メール）の用意** | Beta App Review 情報の必須欄。GitHub 以外の窓口が必要 | — |
 | 4 | App Store Connect に TestFlight 用アプリ作成済みか、ビルドが「処理完了」しているか確認 | #90 が処理済みであること | 5 分 |
@@ -115,7 +115,7 @@ HOW TO ADD THE KEYBOARD
 3. The host app also has an "Input test" tab with a text field, so you can try the keyboard without leaving the app.
 
 FULL ACCESS ("Allow Full Access")
-The keyboard requests Full Access. It is used only to read the dictionary and model files that the host app stores in the shared App Group container (group.com.shiki01.nagi), and to write small setup-status markers and settings there. The keyboard extension does not use the network and does not transmit anything the user types. [Without Full Access, <FILL IN after checking: the keyboard still converts using the bundled dictionary / the keyboard is limited to ...>.]
+The keyboard requests Full Access. It is used only to read the dictionary and model files that the host app stores in the shared App Group container (group.com.shiki01.nagi), and to write small setup-status markers and settings there. The keyboard extension does not use the network and does not transmit anything the user types. Without Full Access the keyboard still works: it converts using the dictionary bundled with the app.
 
 NETWORK USE (HOST APP ONLY)
 The host app can optionally download conversion models (GGUF files) from Hugging Face when the user taps a download button. The download contains no user input. The keyboard extension never uses the network. Nothing typed by the user leaves the device.
@@ -141,7 +141,7 @@ Nagi（日本語キーボード）のテスト版です。
 設定 > 一般 > キーボード > キーボード > 新しいキーボードを追加 > Nagi。文字入力できる画面で 🌐 を押して Nagi に切り替えます。アプリのホームにも手順があります。
 
 【フルアクセス】
-辞書・モデルを共有領域から読むために「フルアクセスを許可」をお願いしています。キーボードは通信せず、入力内容を外に送りません。[§0 の #1 の確認後に、許可しない場合の挙動を書く]
+辞書・モデルを共有領域から読むために「フルアクセスを許可」をお願いしています。キーボードは通信せず、入力内容を外に送りません。許可しなくても、同梱の辞書で漢字変換できます。
 
 【見てほしいこと】
 ・12 キー・フリックの入力しやすさ、変換候補の精度
