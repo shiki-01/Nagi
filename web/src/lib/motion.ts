@@ -24,9 +24,9 @@ function hasScrollableAncestor(el: Element | null): boolean {
 }
 
 /**
- * 軽めの慣性スクロールを有効にする（クリーンアップ関数を返す）。
- * OS の慣性が効く高精度トラックパッドの小刻み入力はネイティブに任せ、
- * マウスホイール等のステップ入力にだけ短い慣性イージングを掛ける。
+ * 軽めのスムーズスクロールを有効にする（クリーンアップ関数を返す）。
+ * ホイール入力を目標位置へフレームレート非依存の指数減衰で追従させ、
+ * スクロールを終えたあとに少しだけ滑らかに減速して止まる手触りにする。
  */
 export function enableGentleInertia(): () => void {
   if (typeof window === 'undefined') return () => {}
@@ -34,34 +34,45 @@ export function enableGentleInertia(): () => void {
   let currentY = window.scrollY
   let targetY = window.scrollY
   let rafId = 0
+  let lastTime = 0
+
+  // 減衰係数（大きいほど早く止まる。10 前後で「少しだけ滑って止まる」軽めの効き）
+  const DAMPING = 10
 
   const stop = () => {
     if (rafId) {
       cancelAnimationFrame(rafId)
       rafId = 0
     }
+    lastTime = 0
   }
 
-  const tick = () => {
+  const tick = (now: number) => {
+    const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 1 / 60
+    lastTime = now
+
     const diff = targetY - currentY
-    if (Math.abs(diff) < 0.5) {
-      window.scrollTo(0, targetY)
+    if (Math.abs(diff) < 0.25) {
+      window.scrollTo({ top: targetY, behavior: 'instant' })
       currentY = targetY
       rafId = 0
+      lastTime = 0
       return
     }
-    // 軽めの追従係数（重くならない範囲で滑らかに減速）
-    currentY += diff * 0.16
-    window.scrollTo(0, currentY)
+
+    const alpha = 1 - Math.exp(-DAMPING * dt)
+    currentY += diff * alpha
+    // html { scroll-behavior: smooth } と干渉しないよう instant で位置を更新する
+    window.scrollTo({ top: currentY, behavior: 'instant' })
     rafId = requestAnimationFrame(tick)
   }
 
   const onWheel = (e: WheelEvent) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
     if (prefersReducedMotion()) return
-    // 横スクロールや極小の高精度トラックパッド連続入力は OS ネイティブに任せる
+    // 横スクロール主体や内部の独立スクロール領域には干渉しない
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
-    if (e.deltaMode === 0 && Math.abs(e.deltaY) < 40) return
+    if (e.deltaY === 0) return
     if (hasScrollableAncestor(e.target as Element | null)) return
 
     e.preventDefault()
@@ -79,14 +90,15 @@ export function enableGentleInertia(): () => void {
     }
 
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
-    targetY = Math.min(maxScroll, Math.max(0, targetY + step * 0.95))
+    targetY = Math.min(maxScroll, Math.max(0, targetY + step))
 
     if (!rafId) {
+      lastTime = 0
       rafId = requestAnimationFrame(tick)
     }
   }
 
-  // キーボード・スクロールバー操作やアンカー移動時は即座に慣性ループを解除する
+  // キーボード・スクロールバー操作・タッチ・アンカー移動時は即座に追従を解除する
   const onInterrupt = () => {
     stop()
     currentY = window.scrollY
@@ -97,6 +109,7 @@ export function enableGentleInertia(): () => void {
   window.addEventListener('pointerdown', onInterrupt, { passive: true })
   window.addEventListener('keydown', onInterrupt, { passive: true })
   window.addEventListener('touchstart', onInterrupt, { passive: true })
+  window.addEventListener('hashchange', onInterrupt, { passive: true })
 
   return () => {
     stop()
@@ -104,6 +117,7 @@ export function enableGentleInertia(): () => void {
     window.removeEventListener('pointerdown', onInterrupt)
     window.removeEventListener('keydown', onInterrupt)
     window.removeEventListener('touchstart', onInterrupt)
+    window.removeEventListener('hashchange', onInterrupt)
   }
 }
 
