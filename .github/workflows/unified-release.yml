@@ -1,0 +1,262 @@
+# 各 OS の公開リリース（windows-v* / macos-v* / android-v*）と iOS / Linux の状況を
+# 1 件の統合リリース（例: v0.2.0-beta）にまとめ、告知の着地点（GitHub Latest）を作る手動ワークフロー。
+#
+# 既存の OS 別タグ・リリース・サイト上の /updates/<os>/latest.json には一切触れない。
+# 各 OS のタグを省略すると、その時点で公開中（draft / prerelease でない）の最新版を自動で拾う。
+#
+# 例（最新の公開版を自動で束ねてプレビュー）:
+#   gh workflow run unified-release.yml --ref main -f tag=v0.2.0-beta -f dry_run=true
+# 例（各 OS の版を明示して統合リリースを作成し Latest に設定）:
+#   gh workflow run unified-release.yml --ref main \
+#     -f tag=v0.2.0-beta \
+#     -f windows_tag=windows-v0.1.30 \
+#     -f macos_tag=macos-v0.1.31 \
+#     -f android_tag=android-v0.1.7 \
+#     -f make_latest=true
+name: unified-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "統合リリースのタグ名（例: v0.2.0-beta。v<semver> 形式）"
+        required: true
+        type: string
+      title:
+        description: "リリースタイトル（空なら Nagi <tag>）"
+        required: false
+        type: string
+        default: ""
+      windows_tag:
+        description: "Windows のタグ（例: windows-v0.1.30。空なら最新の公開 windows-v* を自動選択）"
+        required: false
+        type: string
+        default: ""
+      macos_tag:
+        description: "macOS のタグ（例: macos-v0.1.31。空なら最新の公開 macos-v* を自動選択）"
+        required: false
+        type: string
+        default: ""
+      android_tag:
+        description: "Android のタグ（例: android-v0.1.7。空なら最新の公開 android-v* を自動選択）"
+        required: false
+        type: string
+        default: ""
+      ios_status:
+        description: "iOS の状態・TestFlight 案内（自由記述）"
+        required: false
+        type: string
+        default: "TestFlight ビルド #90（Beta App Review 申請済み・結果待ち）"
+      linux_status:
+        description: "Linux（Fcitx5）の状態（自由記述）"
+        required: false
+        type: string
+        default: "Fcitx5 版を検証中（ソースビルド・実機未確認）"
+      make_latest:
+        description: "GitHub の Latest に設定する（GitHub 仕様上、Latest にする場合は prerelease=false になる）"
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: "true のときはリリースを作成せず、生成ノートを Job Summary に出力するのみ"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      INPUT_TAG: ${{ inputs.tag }}
+      INPUT_TITLE: ${{ inputs.title }}
+      INPUT_WINDOWS_TAG: ${{ inputs.windows_tag }}
+      INPUT_MACOS_TAG: ${{ inputs.macos_tag }}
+      INPUT_ANDROID_TAG: ${{ inputs.android_tag }}
+      INPUT_IOS_STATUS: ${{ inputs.ios_status }}
+      INPUT_LINUX_STATUS: ${{ inputs.linux_status }}
+      INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: タグ形式を検証し、各 OS の対象リリースを解決する
+        id: resolve
+        run: |
+          set -euo pipefail
+
+          if ! [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::統合リリースのタグは vX.Y.Z または vX.Y.Z-beta 形式で指定してください: $INPUT_TAG"
+            exit 1
+          fi
+
+          # 指定があればそのタグを検証し、空なら公開中の最新 <os>-v* を取得する
+          resolve_os_tag() {
+            local os="$1"
+            local explicit="$2"
+            local resolved=""
+            if [ -n "$explicit" ]; then
+              if [[ "$explicit" != "${os}-v"* ]]; then
+                echo "::error::${os}_tag は ${os}-v で始まるタグを指定してください: $explicit" >&2
+                exit 1
+              fi
+              gh release view "$explicit" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft \
+                --jq 'if .isDraft then error("draft release") else .tagName end' >/dev/null
+              resolved="$explicit"
+            else
+              resolved=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,isDraft,isPrerelease \
+                --jq "[.[] | select((.tagName | startswith(\"${os}-v\")) and (.isDraft | not) and (.isPrerelease | not))][0].tagName // empty")
+              if [ -z "$resolved" ]; then
+                echo "::error::公開中の ${os}-v* リリースが見つかりません。明示指定してください。" >&2
+                exit 1
+              fi
+            fi
+            printf '%s' "$resolved"
+          }
+
+          WIN_TAG=$(resolve_os_tag windows "$INPUT_WINDOWS_TAG")
+          MAC_TAG=$(resolve_os_tag macos "$INPUT_MACOS_TAG")
+          AND_TAG=$(resolve_os_tag android "$INPUT_ANDROID_TAG")
+
+          echo "Windows: $WIN_TAG"
+          echo "macOS:   $MAC_TAG"
+          echo "Android: $AND_TAG"
+
+          WIN_SETUP_URL=$(gh release view "$WIN_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '[.assets[] | select(.name | test("^Nagi-setup-.*\\.exe$"))][0].url // empty')
+          WIN_URL=$(gh release view "$WIN_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
+          WIN_PRE=$(gh release view "$WIN_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease')
+
+          MAC_URL=$(gh release view "$MAC_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
+          MAC_PRE=$(gh release view "$MAC_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease')
+
+          AND_APK_URL=$(gh release view "$AND_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '[.assets[] | select(.name | endswith(".apk"))][0].url // empty')
+          AND_URL=$(gh release view "$AND_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
+          AND_PRE=$(gh release view "$AND_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease')
+
+          {
+            echo "win_tag=$WIN_TAG"
+            echo "win_url=$WIN_URL"
+            echo "win_setup_url=$WIN_SETUP_URL"
+            echo "win_pre=$WIN_PRE"
+            echo "mac_tag=$MAC_TAG"
+            echo "mac_url=$MAC_URL"
+            echo "mac_pre=$MAC_PRE"
+            echo "and_tag=$AND_TAG"
+            echo "and_url=$AND_URL"
+            echo "and_apk_url=$AND_APK_URL"
+            echo "and_pre=$AND_PRE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 統合リリースノートを生成する
+        env:
+          WIN_TAG: ${{ steps.resolve.outputs.win_tag }}
+          WIN_URL: ${{ steps.resolve.outputs.win_url }}
+          WIN_SETUP_URL: ${{ steps.resolve.outputs.win_setup_url }}
+          WIN_PRE: ${{ steps.resolve.outputs.win_pre }}
+          MAC_TAG: ${{ steps.resolve.outputs.mac_tag }}
+          MAC_URL: ${{ steps.resolve.outputs.mac_url }}
+          MAC_PRE: ${{ steps.resolve.outputs.mac_pre }}
+          AND_TAG: ${{ steps.resolve.outputs.and_tag }}
+          AND_URL: ${{ steps.resolve.outputs.and_url }}
+          AND_APK_URL: ${{ steps.resolve.outputs.and_apk_url }}
+          AND_PRE: ${{ steps.resolve.outputs.and_pre }}
+        run: |
+          set -euo pipefail
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          DATE_JST=$(TZ=Asia/Tokyo date '+%Y-%m-%d')
+
+          if [ -n "$WIN_SETUP_URL" ]; then
+            WIN_DL="[Nagi-setup (.exe)](${WIN_SETUP_URL}) / [リリース詳細](${WIN_URL})"
+          else
+            WIN_DL="[リリース詳細](${WIN_URL})"
+          fi
+
+          if [ -n "$AND_APK_URL" ]; then
+            AND_DL="[APK ダウンロード](${AND_APK_URL}) / [リリース詳細](${AND_URL})"
+          else
+            AND_DL="[リリース詳細](${AND_URL})"
+          fi
+
+          WIN_NOTE="公開版（自動更新対応・未署名）"
+          [ "$WIN_PRE" = "true" ] && WIN_NOTE="プレリリース（要実機確認・未署名）"
+          MAC_NOTE="配布中（要実機確認）"
+          [ "$MAC_PRE" = "true" ] && MAC_NOTE="プレリリース（要実機確認）"
+          AND_NOTE="APK 配布中・検証協力募集（全体が実機未確認）"
+          [ "$AND_PRE" = "true" ] && AND_NOTE="プレリリース・検証協力募集（実機未確認）"
+
+          cat > /tmp/release-notes.md <<EOF
+          Nagi（凪）の公開ベータ統合リリースです（${DATE_JST} 時点）。
+          各 OS の配布物・状態・既知の制限をこのページにまとめています。
+
+          - 公式サイト: <https://nagi.shiki-01.com/>
+          - 外部テスト案内・復旧手順・不具合報告テンプレート: <https://nagi.shiki-01.com/beta>
+          - プライバシーポリシー: <https://nagi.shiki-01.com/privacy>
+
+          ## 各 OS の最新版と状態
+
+          | OS | 版・タグ | 入手先 | 状態・補足 |
+          | --- | --- | --- | --- |
+          | Windows | \`${WIN_TAG}\` | ${WIN_DL} | ${WIN_NOTE} |
+          | macOS | \`${MAC_TAG}\` | [リリース詳細](${MAC_URL}) / 1 行導入 \`curl -fsSL https://nagi.shiki-01.com/install.sh \| sh\` | ${MAC_NOTE} |
+          | iOS | TestFlight | <https://nagi.shiki-01.com/beta#targets> | ${INPUT_IOS_STATUS} |
+          | Android | \`${AND_TAG}\` | ${AND_DL} | ${AND_NOTE} |
+          | Linux | Fcitx5（ソースビルド） | [frontend-linux/README.md](${REPO_URL}/blob/main/frontend-linux/README.md) | ${INPUT_LINUX_STATUS} |
+
+          ## 導入時の注意
+
+          - **初回データ取得**: 辞書（Mozc OSS 辞書）と変換モデル（\`zenz-v3.1-small\`）は初回導入時に配布元から **約 150 MB** を取得します（iOS は辞書を同梱）。
+          - **Windows の SmartScreen 警告**: 現時点では Authenticode 署名なしで配布しているため、「Windows によって PC が保護されました」と表示されます。**「詳細情報」→「実行」**で進められます。zip の SHA-256 は \`${WIN_TAG}\` の \`latest.json\` で照合できます。
+          - **実機未確認の環境・機能**: 各 OS の実機未確認項目と既知の制限は <https://nagi.shiki-01.com/beta> を参照してください。iOS のスタイル変換実行 UI は未実装です。
+
+          ## 標準 IME への戻し方・不具合報告
+
+          - 標準 IME への復旧手順・診断出力の取り方・報告テンプレート: <https://nagi.shiki-01.com/beta>
+          - 不具合報告先: [GitHub Issues](${REPO_URL}/issues)
+
+          ---
+
+          > この統合リリースは告知・案内用のまとめです。各 OS の自動更新マニフェスト（\`https://nagi.shiki-01.com/updates/<os>/latest.json\`）および配布バイナリ本体は、引き続き各 OS 別タグ（\`windows-v*\` / \`macos-v*\` / \`android-v*\`）で管理しています。
+          EOF
+
+          {
+            echo "## 統合リリースノート（${INPUT_TAG}）"
+            echo ""
+            cat /tmp/release-notes.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 統合リリースを作成または更新する
+        if: env.INPUT_DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          TITLE="${INPUT_TITLE:-Nagi ${INPUT_TAG}}"
+
+          # GitHub 仕様上、prerelease=true は Latest にできないため make_latest と整合させる
+          if [ "$INPUT_MAKE_LATEST" = "true" ]; then
+            LATEST_FLAG="--latest"
+            PRE_FLAG="--prerelease=false"
+          else
+            LATEST_FLAG="--latest=false"
+            PRE_FLAG="--prerelease=true"
+          fi
+
+          if gh release view "$INPUT_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$INPUT_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file /tmp/release-notes.md \
+              "$PRE_FLAG" \
+              "$LATEST_FLAG"
+            echo "既存の統合リリースを更新しました: $INPUT_TAG"
+          else
+            gh release create "$INPUT_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file /tmp/release-notes.md \
+              "$PRE_FLAG" \
+              "$LATEST_FLAG"
+            echo "統合リリースを作成しました: $INPUT_TAG"
+          fi
