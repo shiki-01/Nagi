@@ -8,6 +8,7 @@
   const nav = [
     { href: '/', label: 'Nagi について' },
     { href: '/#download', label: 'ダウンロード' },
+    { href: '/beta', label: '外部テスト' },
     { href: '/support', label: 'サポート' },
     { href: '/custom-keyboard', label: 'カスタムキーボード' },
     { href: '/reference', label: 'リファレンス' },
@@ -56,6 +57,7 @@
     </p>
     <ul class="links">
       <li><a href="/#download">ダウンロード</a></li>
+      <li><a href="/beta">外部テストについて</a></li>
       <li><a href="/support">サポート</a></li>
       <li><a href="/privacy">プライバシーポリシー</a></li>
       <li><a href="/custom-keyboard">カスタムキーボード</a></li>
