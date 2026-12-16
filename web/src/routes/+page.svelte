@@ -228,7 +228,9 @@
           {@render track(4)}
         </div>
         <p class="cta dl-cta">
-          <a class="btn primary" href={RELEASES_URL} rel="noopener">Windows 版をダウンロード（Nagi-setup-0.1.30.exe）</a>
+          <a class="btn primary" href={RELEASES_URL + '/download/windows-v0.1.30/Nagi-setup-0.1.30.exe'} rel="noopener"
+            >Windows 版をダウンロード（Nagi-setup-0.1.30.exe）</a
+          >
         </p>
         <div class="smartscreen">
           <p class="ss-title"><strong>SmartScreen の警告が出たときの手順（未署名配布）</strong></p>

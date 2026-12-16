@@ -24,7 +24,7 @@
 
 ### Windows（Windows 10 22H2 以降 / Windows 11、x64・ARM64）
 
-1. [GitHub Releases](https://github.com/shiki-01/nagi/releases) の最新の `windows-vX.Y.Z` から `Nagi-setup-X.Y.Z.exe` をダウンロードして実行します（x64 / ARM64 共通）。
+1. [Nagi-setup-0.1.30.exe](https://github.com/shiki-01/nagi/releases/download/windows-v0.1.30/Nagi-setup-0.1.30.exe)（[windows-v0.1.30](https://github.com/shiki-01/nagi/releases/tag/windows-v0.1.30)、x64 / ARM64 共通）をダウンロードして実行します。
    - **SmartScreen 警告について**: 現時点では Authenticode（コード署名）なしで配布しているため、「Windows によって PC が保護されました」と表示されます。**「詳細情報」→「実行」**で進められます（署名の準備状況は [コード署名ポリシー](https://nagi.shiki-01.com/code-signing) を参照）。
    - **SHA-256 の確認先**: 各リリースの `latest.json` に zip の SHA-256 を記載しています。PowerShell で `(Get-FileHash .\Nagi-windows-X.Y.Z.zip -Algorithm SHA256).Hash` を実行して照合できます。
    - **初回データ取得**: 導入ウィザードで辞書・モデル（約 150 MB）を取得します。
