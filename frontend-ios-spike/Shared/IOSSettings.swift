@@ -369,7 +369,7 @@ struct NagiIOSSettings: Codable, Equatable {
             isSimple: false, defaultValue: .string(String(DiagLogLimit.defaultKB))),
         NagiIOSSettingDef(
             key: Key.developerMode, group: "開発者", label: "開発者モード",
-            description: "診断ログ・実機計測・動作テスト用の画面など、開発者向けの機能を表示します。通常の使い方には要りません。オフでも診断ログの記録は、TestFlight・開発用ビルドでは従来どおり既定で有効です（記録するかどうかの切り替えは、オンにすると出る「開発者」の画面でできます）。",
+            description: "診断を送ったり、開発に参加したい人向けの機能（診断ログ・計測・動作テストの画面）を表示します。通常の使い方には要りません。オフでも診断ログの記録は、TestFlight 版では既定で有効です（記録するかどうかの切り替えは、オンにすると出る「開発者」の画面でできます）。",
             kind: .bool, isSimple: false, defaultValue: .bool(false)),
     ]
 

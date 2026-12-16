@@ -56,7 +56,7 @@ struct ContentView: View {
                         // 同じ行に複数の Button があると、List では行全体がタップ領域になり、
                         // 無効なボタンを押しても同じ行の有効なボタンが発火するため
                         if store.containerURL == nil {
-                            Text("App Group コンテナが取得できていません。辞書はバンドルのものを自動的に使います。モデルはこのアプリ専用の領域（Application Support）にインポートされ、キーボード拡張からは見えません")
+                            Text("共有領域を使えないため、モデルはこのアプリの中にだけ保存され、キーボードからは使えません。辞書は同梱のものを使います")
                                 .font(.caption)
                                 .foregroundColor(.orange)
                         } else {

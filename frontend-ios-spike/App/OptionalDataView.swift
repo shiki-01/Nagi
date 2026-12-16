@@ -55,7 +55,7 @@ struct NagiOptionalDataSection: View {
                     }
                 }
             } else {
-                Text("App Group コンテナが取得できていないため、キーボード拡張と共有できません")
+                Text("共有領域を使えないため、キーボードと共有できません")
                     .font(.caption)
                     .foregroundColor(.orange)
             }

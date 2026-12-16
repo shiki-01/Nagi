@@ -631,7 +631,7 @@ struct NagiUserDictionaryView: View {
                     .font(.footnote)
             }
             if !model.appGroupAvailable {
-                Text("App Group を使えないため、ここでの登録はキーボードに届きません。")
+                Text("共有領域を使えないため、ここでの登録はキーボードに届きません。")
                     .font(.footnote)
                     .foregroundColor(.orange)
             }

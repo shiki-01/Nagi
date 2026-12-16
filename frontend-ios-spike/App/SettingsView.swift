@@ -698,7 +698,7 @@ struct SettingsView<Developer: View>: View {
                 }
 
                 if SharedStore.shared.containerURL == nil {
-                    banner("App Group を使えないため、ここで変えた設定はキーボードに届きません。", color: .orange)
+                    banner("共有領域を使えないため、ここで変えた設定はキーボードに届きません。", color: .orange)
                 }
                 if let message = model.coreMessage {
                     banner(message, color: .red)
@@ -771,7 +771,7 @@ private struct NagiSettingSectionPage<Developer: View>: View {
                         }
                     }
                     if section.title == NagiSettingsModel.clipboardGroup {
-                        Text("履歴はキーボードが動いている間と、このアプリが前面にある間にコピーしたものだけが残ります。iOS の制限で、キーボードもアプリも動いていない間にコピーしたものは記録できません。フルアクセスの許可が必要で、パスワード欄では取り込みも表示もしません。1 件が 1 万文字を超えるものは記録しません。履歴はこの端末内（App Group）にだけ保存し、iCloud には保存しません。内容は診断ログにも出しません。オフの間はクリップボードを読みません。")
+                        Text("履歴はキーボードが動いている間と、このアプリが前面にある間にコピーしたものだけが残ります。iOS の制限で、キーボードもアプリも動いていない間にコピーしたものは記録できません。フルアクセスの許可が必要で、パスワード欄では取り込みも表示もしません。1 件が 1 万文字を超えるものは記録しません。履歴はこの端末内にだけ保存し、iCloud には保存しません。内容は診断ログにも出しません。オフの間はクリップボードを読みません。")
                             .font(.caption)
                             .foregroundColor(.secondary)
                         Button("履歴をすべて削除", role: .destructive) {

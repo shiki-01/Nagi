@@ -121,7 +121,7 @@ struct NagiDataStatusSections: View {
                 pathText(path)
             } else {
                 statusRow("状態", "なし", ok: false)
-                Text("辞書がないと読みをそのまま返します（LLM も読み込まれません）")
+                Text("辞書がないと、入力した読みがそのまま出ます（変換モデルも使われません）")
                     .font(.caption)
                     .foregroundColor(.orange)
             }
@@ -163,7 +163,7 @@ struct NagiDataStatusSections: View {
                     statusRow("読み込み元", sourceLabel(source))
                     pathText(dir)
                     if source == "local" {
-                        Text("App Group が使えないため、このアプリ専用の領域に保存されています。キーボード拡張からは見えません")
+                        Text("共有領域を使えないため、このアプリの中にだけ保存されています。キーボードからは使えません")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
@@ -179,7 +179,7 @@ struct NagiDataStatusSections: View {
         Section("スタイル変換モデル（任意）") {
             if snapshot.styleModelFiles.isEmpty {
                 statusRow("状態", "なし")
-                Text("スタイル変換（Qwen2.5-1.5B-Instruct / 0.5B などの指示追従 GGUF）を使う場合は、下の「ダウンロード」、または「取り込み」の「スタイルモデルをインポート」で追加してください。未配置でも通常の変換動作には影響しません。")
+                Text("スタイル変換（Qwen2.5-1.5B / 0.5B などの文体変換モデル）を使う場合は、下の「ダウンロード」、または「取り込み」の「スタイルモデルをインポート」で追加してください。入れなくても通常の変換には影響しません。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
@@ -202,7 +202,7 @@ struct NagiDataStatusSections: View {
                     statusRow("読み込み元", sourceLabel(source))
                     pathText(dir)
                     if source == "local" {
-                        Text("App Group が使えないため、このアプリ専用の領域に保存されています。キーボード拡張からは見えません")
+                        Text("共有領域を使えないため、このアプリの中にだけ保存されています。キーボードからは使えません")
                             .font(.caption)
                             .foregroundColor(.orange)
                     }
@@ -221,7 +221,7 @@ struct NagiDataStatusSections: View {
             statusRow("上限の推定", "\(budgetMB) MB")
             Button("再計測") { reload() }
                 .buttonStyle(.borderless)
-            Text("キーボード拡張はこのアプリより厳しい上限（実機で約 177MB）で動きます。拡張側の実測値は診断ログや実機計測で確認してください。")
+            Text("キーボードはこのアプリより使えるメモリが小さい（約 177MB）ため、端末によって使えるモデルが変わります。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -235,7 +235,7 @@ struct NagiDataStatusSections: View {
                     .foregroundColor(verdict.ok ? .green : .orange)
                 Text(verdict.message).font(.callout)
             }
-            Text("判定: 辞書あり・モデルあり・メモリ上限の推定が \(Self.llmMinBudgetMB) MB 以上。実際に使えるかは、拡張が起動時に空きメモリを見て決めます。フルアクセスがオフの場合の機能は端末により異なる場合があり、辞書とモデルの利用に許可が必要になる場合があります。")
+            Text("モデルを使うには、辞書とモデルがあり、キーボードで使えるメモリが \(Self.llmMinBudgetMB) MB 以上と見込まれる必要があります。実際に使えるかは、キーボードの起動時に空きメモリを見て決めます。フルアクセスがオフでも、同梱の辞書で変換できます。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

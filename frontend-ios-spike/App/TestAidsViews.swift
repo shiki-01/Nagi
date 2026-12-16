@@ -26,7 +26,7 @@ struct NagiDiagLogSection: View {
                     DiagLog.isEnabled = newValue
                 }
             ))
-            Text("入力した文字を含みます。既定では TestFlight・開発用ビルドでのみ有効で、App Store 配布では無効です。直近 \(DiagLog.maxBytes / 1024)KB 程度だけ残ります。")
+            Text("入力した文字を含みます。既定では TestFlight 版でのみ有効で、App Store 版では無効です。直近 \(DiagLog.maxBytes / 1024)KB 程度だけ残ります。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
             Text(DiagLog.summaryText(summary))

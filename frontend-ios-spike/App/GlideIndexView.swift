@@ -67,7 +67,7 @@ private struct NagiGlideIndexRows: View {
                 .foregroundColor(.red)
         }
         if builder.dataDir == nil {
-            Text("App Group コンテナが取得できないため、キーボード拡張と共有できません")
+            Text("共有領域を使えないため、キーボードと共有できません")
                 .font(.caption)
                 .foregroundColor(.orange)
         } else {
