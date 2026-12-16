@@ -289,6 +289,8 @@ jobs:
           files: dist/*
           # タグ push は公開リリース。手動実行は prerelease 入力に従う（true なら実機で確認するまで公開しない）
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease }}
+          # Latest は統合リリース（unified-release.yml）で管理するため奪わない
+          make_latest: false
 
       # prerelease でないリリースは、web ワークフローが latest.json を取り込んでサイトに公開する。
       # 起動しておけば、アプリの更新確認（nagi.shiki-01.com/updates/android/latest.json）まで自動でつながる

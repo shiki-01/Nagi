@@ -648,6 +648,7 @@ jobs:
           gh release create "windows-v$VERSION" "${assets[@]}" \
             --target "$GITHUB_SHA" \
             --title "Nagi for Windows $VERSION" \
+            --latest=false \
             "${flags[@]}" \
             --notes "Windows 10 22H2 以降 / 11（x64: Nagi-windows-$VERSION.zip、ARM64: Nagi-windows-arm64-$VERSION.zip）。Authenticode 署名は SignPath Foundation の署名がある版のみ（無い版では SmartScreen の警告が出ることがあります。手順: docs/windows-install.md、方針: docs/code-signing.md）。インストール: ダブルクリックで導入できる Nagi-setup-$VERSION.exe（x64 / ARM64 共通。署名が無い版は SmartScreen で「詳細情報 → 実行」）、または PowerShell で \`irm https://nagi.shiki-01.com/install.ps1 | iex\`（CPU に合う版と、辞書・モデルを自動で取得する）。実機で未検証の版は prerelease。ARM64 版は ARM64 ネイティブのアプリだけで使える（x64 エミュレーションのアプリには出ない）。"
 

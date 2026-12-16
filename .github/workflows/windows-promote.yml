@@ -38,7 +38,7 @@ jobs:
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "$a" \
               || { echo "::error::$TAG に $a がありません"; exit 1; }
           done
-      - name: prerelease を外して最新にする
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+      - name: prerelease を外して公開版にする（Latest は統合リリースで管理）
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest=false
       - name: サイトの latest.json を更新（web ワークフローを起動）
         run: gh workflow run web.yml --repo "$GITHUB_REPOSITORY" --ref main

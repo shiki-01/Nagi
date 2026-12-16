@@ -164,6 +164,7 @@ jobs:
           git push origin "refs/tags/macos-v$VERSION"
           gh release create "macos-v$VERSION" "Nagi-macos-$VERSION.zip" latest.json \
             --title "Nagi for macOS $VERSION" \
+            --latest=false \
             --notes "Developer ID で署名・公証済み。インストール: \`curl -fsSL https://nagi.shiki-01.com/install.sh | sh\`（辞書とモデルも配布元から自動で取得する。入力メニューの「辞書とモデルをダウンロード…」からも入れられる）"
 
       - name: サイトの latest.json を更新（web ワークフローを起動）
