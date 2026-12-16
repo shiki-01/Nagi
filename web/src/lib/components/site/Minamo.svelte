@@ -151,10 +151,10 @@
   <div class="horizon" aria-hidden="true">
     <span class="sun"></span>
     <span class="glow"></span>
-    <!-- 日の下のなみなみ（アプリアイコンの波）。ゆっくり横へ流れる -->
+    <!-- 日の下のなみなみ（アプリアイコンの波）。1 周期（山＋谷 = 80）ぶん横へ流して継ぎ目なく無限ループさせる -->
     <svg class="waves" viewBox="-120 0 240 60" focusable="false">
-      <path class="wave" d="M-200 14q20-10 40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0" />
-      <path class="wave faint" d="M-180 40q20-10 40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0" />
+      <path class="wave" d="M-240 14q20-10 40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0" />
+      <path class="wave faint" d="M-260 40q20-10 40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0t40 0" />
     </svg>
   </div>
 
@@ -310,16 +310,19 @@
     stroke-width: 1.5;
     stroke-linecap: round;
     opacity: 0.75;
-    animation: drift 7s linear infinite;
+    animation: drift 14s linear infinite;
   }
   .wave.faint {
     opacity: 0.4;
-    animation-duration: 10s;
+    animation-duration: 20s;
     animation-direction: reverse;
   }
   @keyframes drift {
+    from {
+      transform: translateX(0);
+    }
     to {
-      transform: translateX(40px);
+      transform: translateX(80px);
     }
   }
   @media (prefers-reduced-motion: reduce) {
