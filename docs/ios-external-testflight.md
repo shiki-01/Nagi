@@ -1,6 +1,8 @@
 # iOS TestFlight 外部テスト公開の手順（詳細版）
 
 2026-12-16 時点。`docs/ios-release.md`（調査・文面の下書き）を、実際の操作順にまとめ直したもの。
+
+> **状態（2026-12-18）**: Beta App Review 承認済み。外部グループ「Nagi IME 公開ベータ」でビルド 1.0.0 (92) を外部テスト中。パブリックリンク: https://testflight.apple.com/join/SteBd7Vz
 App Store Connect の画面名・文言は変わるため、操作時に最新の画面で確認すること。
 
 ## 0. 公開に足りるか（判定）

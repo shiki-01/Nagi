@@ -6,7 +6,7 @@
 
   const reportTemplate = `### 環境
 - OS とバージョン: （例: Windows 11 24H2 x64 / macOS 15 / iOS 18 / Android 14 / Ubuntu 24.04 + Fcitx5）
-- Nagi のバージョン・ビルド番号: （例: windows-v0.1.30 / macos-v0.1.31 / TestFlight #90 / android-v0.1.7）
+- Nagi のバージョン・ビルド番号: （例: windows-v0.1.30 / macos-v0.1.31 / TestFlight #92 / android-v0.1.7）
 - 変換モデル: （例: zenz-v3.1-small / zenz-v3.1-xsmall / 辞書のみ）
 - 発生したアプリ: （例: メモ帳 / Safari / Discord / VS Code）
 
@@ -36,7 +36,7 @@
     <p class="eyebrow">外部テスト</p>
     <h1>外部テストについて</h1>
     <p class="lead">
-      Nagi は現在、公開ベータとして各 OS 向けに配布・検証を進めています。対象 OS の状態、既知の制限、標準 IME への戻し方、診断出力の取り方と不具合報告の手順をまとめます（2026年12月16日時点）。
+      Nagi は現在、公開ベータとして各 OS 向けに配布・検証を進めています。対象 OS の状態、既知の制限、標準 IME への戻し方、診断出力の取り方と不具合報告の手順をまとめます（2026年12月18日時点）。
     </p>
   </header>
 
@@ -87,10 +87,10 @@
               </tr>
               <tr>
                 <td>iOS</td>
-                <td>TestFlight ビルド <code>#90</code></td>
-                <td>TestFlight Beta App Review 申請済み（2026-12-16 提出、結果待ち）</td>
+                <td>TestFlight <code>1.0.0 (92)</code></td>
+                <td>外部テスト中（<a href="https://testflight.apple.com/join/SteBd7Vz" rel="noopener">参加リンク</a>）</td>
                 <td>
-                  主要な入力・変換機能およびフルアクセス OFF での同梱辞書変換は実機確認済み。曖昧入力・#90 新機能の一部は実機確認待ち。スタイル変換の実行 UI は未実装です。
+                  主要な入力・変換機能およびフルアクセス OFF での同梱辞書変換は実機確認済み。曖昧入力等の一部機能は実機確認待ち。スタイル変換の実行 UI は未実装です。
                 </td>
               </tr>
               <tr>

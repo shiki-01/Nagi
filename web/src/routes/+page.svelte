@@ -185,7 +185,7 @@
         <a class="btn ghost" href={REPO_URL} rel="noopener">ソースコード</a>
       </p>
       <p class="avail">
-        2026年12月16日時点: Windows 0.1.30 配布中・macOS 0.1.31 要実機確認・iOS TestFlight 審査申請済み・Android 0.1.7 検証協力募集・Linux（Fcitx5）検証中
+        2026年12月18日時点: Windows 0.1.30 配布中・macOS 0.1.31 要実機確認・iOS TestFlight 外部テスト中・Android 0.1.7 検証協力募集・Linux（Fcitx5）検証中
       </p>
     {/snippet}
   </Minamo>
@@ -201,7 +201,7 @@
       <p class="eyebrow">ダウンロード</p>
       <h2 id="download-h"><span>お使いの環境で</span><span>試してみる</span></h2>
       <p class="block-lead">
-        2026年12月16日時点の公開ベータです。実機未確認の機能・環境を含みます。初回導入時に辞書・変換モデル（約 150 MB）を配布元から取得します。既知の制限と復旧手順は<a href="/beta">外部テストについて</a>をご覧ください。
+        2026年12月18日時点の公開ベータです。実機未確認の機能・環境を含みます。初回導入時に辞書・変換モデル（約 150 MB）を配布元から取得します。既知の制限と復旧手順は<a href="/beta">外部テストについて</a>をご覧ください。
       </p>
     </header>
 
@@ -281,16 +281,15 @@
         <div class="dl-head">
           <div>
             <h3 id="ios">iOS</h3>
-            <p class="req">iOS 16.1 以降 — TestFlight ビルド <code>#90</code>（Beta App Review 申請済み）</p>
+            <p class="req">iOS 16.1 以降 — TestFlight <code>1.0.0 (92)</code>（外部テスト中）</p>
           </div>
           {@render track(3)}
         </div>
         <p class="cta dl-cta">
-          <a class="btn primary" href="/beta#targets">TestFlight 外部テストの状況を見る</a>
+          <a class="btn primary" href="https://testflight.apple.com/join/SteBd7Vz" rel="noopener">TestFlight で参加する</a>
         </p>
-        <!-- TODO: TestFlight Beta App Review 承認後、公開リンク（TestFlight Public Link）が決まったら主ボタンの href を差し替える -->
         <p class="small">
-          TestFlight Beta App Review 申請済み（2026年12月16日提出、結果待ち）です。承認後に公開リンクをここへ掲載します。フルアクセス OFF でも同梱辞書で漢字変換できます（2026年12月16日実機確認済み）。スタイル変換の実行 UI は未実装です。
+          TestFlight による外部テストを実施中です（Beta App Review 承認済み）。参加には TestFlight アプリが必要です。フルアクセス OFF でも同梱辞書で漢字変換できます（2026年12月16日実機確認済み）。スタイル変換の実行 UI は未実装です。
         </p>
       {:else if selectedOs === 'android'}
         <div class="dl-head">
@@ -356,14 +355,14 @@
       <li id="testflight">
         <div class="pf">
           <h4>iOS</h4>
-          <p class="req">iOS 16.1 以降<br />TestFlight <code>#90</code></p>
+          <p class="req">iOS 16.1 以降<br />TestFlight <code>1.0.0 (92)</code></p>
         </div>
         {@render track(3)}
         <div class="pf-body">
           <p>
-            <strong>TestFlight Beta App Review 申請済み</strong>（2026年12月16日提出、結果待ち）。主要な入力・変換とフルアクセス OFF での同梱辞書変換は実機確認済み。一部新機能は実機確認待ち、スタイル変換の実行 UI は未実装。
+            <strong>外部テスト中</strong>（Beta App Review 承認済み）。主要な入力・変換とフルアクセス OFF での同梱辞書変換は実機確認済み。一部新機能は実機確認待ち、スタイル変換の実行 UI は未実装。
           </p>
-          <p class="small">承認後、TestFlight の公開リンクをここに掲載します。</p>
+          <p class="small"><a href="https://testflight.apple.com/join/SteBd7Vz" rel="noopener">TestFlight で参加する</a></p>
         </div>
       </li>
       <li id="status-android">

@@ -62,7 +62,7 @@
     <p class="eyebrow">サポート</p>
     <h1>使い方と、困ったとき</h1>
     <p class="lead">
-      Nagi（主に iOS 版）の使い方とよくある質問です。現在は TestFlight で外部テスト準備中（Beta App Review 申請済み）の開発版で、画面や手順が変わることがあります。
+      Nagi（主に iOS 版）の使い方とよくある質問です。現在は TestFlight で外部テスト中の開発版で、画面や手順が変わることがあります。
       各 OS の入手方法は<a href="/#download">ダウンロード</a>、既知の制限や復旧手順・不具合報告テンプレートは<a href="/beta">外部テストについて</a>をご覧ください。
     </p>
   </header>
