@@ -46,7 +46,7 @@ on:
         description: "iOS の状態・TestFlight 案内（自由記述）"
         required: false
         type: string
-        default: "TestFlight ビルド #90（Beta App Review 申請済み・結果待ち）"
+        default: "外部テスト中（公開ベータ）"
       linux_status:
         description: "Linux（Fcitx5）の状態（自由記述）"
         required: false
@@ -201,7 +201,7 @@ jobs:
           | --- | --- | --- | --- |
           | Windows | \`${WIN_TAG}\` | ${WIN_DL} | ${WIN_NOTE} |
           | macOS | \`${MAC_TAG}\` | [リリース詳細](${MAC_URL}) / 1 行導入 \`curl -fsSL https://nagi.shiki-01.com/install.sh \| sh\` | ${MAC_NOTE} |
-          | iOS | TestFlight | <https://nagi.shiki-01.com/beta#targets> | ${INPUT_IOS_STATUS} |
+          | iOS | TestFlight 1.0.0 (92) | [TestFlight で参加](https://testflight.apple.com/join/SteBd7Vz) | ${INPUT_IOS_STATUS} |
           | Android | \`${AND_TAG}\` | ${AND_DL} | ${AND_NOTE} |
           | Linux | Fcitx5（ソースビルド） | [frontend-linux/README.md](${REPO_URL}/blob/main/frontend-linux/README.md) | ${INPUT_LINUX_STATUS} |
 
