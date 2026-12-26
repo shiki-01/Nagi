@@ -139,7 +139,7 @@ F0 → F1（F0 で効果を確認）→ F2 → 必要に応じて F3 / F4。
 | G2 | 実装済み。`glide_input`・`CandidateSource::Glide`・`Engine::glide_input`・設定 `input.glide`（既定 false）・JSON-RPC 統合テスト。FFI / JNI は変更不要 |
 | G3 | **実装済み（H-160）・実機確認待ち**（Android の UI。`GlideTracker.kt`・`GlideTrailView.kt`・`set_layout_geometry`・`input.glide` 設定露出） |
 | G4 | **実装済み（CI 通過・グライド実機確認待ち）**（iOS の UI。2026-11-03、`docs/decisions.md` H-83）。QWERTY のかなでの軌跡収集・なぞり判定・軌跡の描画・`glide_input` の送信・候補の「なぞり」表示・触覚。索引 `nagi-glide.bin` の iOS 配布（ホスト側 `GlideIndexBuilder` による生成＋拡張側ファイル確認）も H-84 で実装済み |
-| G5 | 未着手 |
+| G5 | **実装済み（H-172、実機未確認）**（学習事前確率ブースト・左文脈再順位付け・`[glide] continuous` 連続なぞり既定 `false`） |
 
 実機の軌跡による精度は未確認（合成は楽観的）。
 

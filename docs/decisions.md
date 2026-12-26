@@ -2025,10 +2025,10 @@ H-65 の続き。仕様は `docs/keyboard-style-spec.md`（§7、§9 ②〜④�
 - **未確認・未解決**:
   - **実機で一度も動かしていない**。Swift はこの環境でコンパイルできず、CI も未実行。ジェスチャの競合（`simultaneousGesture` が子の `DragGesture(minimumDistance: 0)` の `onEnded` の順序・キーボード拡張でのスクロール・画面端の遅延など）、軌跡の見た目、なぞり判定のしきい値（40pt・2 キー）、指の飛びの判定は実機で要確認
   - **索引 `nagi-glide.bin`（約 39MB）の iOS への配布が未実装**。コアは `<data_dir>/dict/nagi-glide.bin` があれば mmap で読み、無ければ最初のなぞりで辞書からメモリ上に作る（約 1.3 秒・約 39MB・その間エンジンのロックを持つ）。拡張のメモリ上限（約 177MB。H-6）と応答時間の面で、**本体アプリで辞書と同じ経路（取り込み・更新）に載せるまで、実機でのなぞりは危険**（→ H-84 で配布経路を実装）。iOS 拡張での索引のフットプリント実測も未実施
-  - なぞり入力の学習・連続なぞり（複数語）・ライブ変換との併用は G5（コア側）。`input.glide` と `conversion.live_conversion` の併用時の見え方は未確認
+  - なぞり入力の学習・連続なぞり（複数語）・ライブ変換との併用は G5（コア側。→ H-172 で実装済み、実機未確認）。`input.glide` と `conversion.live_conversion` の併用時の見え方は未確認
   - 認識の精度は合成軌跡のみ（H-82）。実機の指での精度は未確認
 
-### H-84. グライド入力の索引 `nagi-glide.bin` の iOS への配布（ホストアプリで生成・拡張はファイルがあるときだけ使う。2026-11-03、**実機未確認・Swift は CI 未確認**、要レビュー）
+### H-84. グライド入力の索引 `nagi-glide.bin` の iOS への配布（ホストアプリで生成・拡張はファイルがあるときだけ使う。2026-11-03、**CI 通過・実機未確認**）
 
 - **問題**: 索引が無いと、コアは最初のなぞりで辞書から約 1.3 秒・約 39MB を使ってメモリ上に索引を作り、その間エンジンのロックを持つ（H-82）。拡張のメモリ上限（約 177MB。H-6）に対して危険
 - **コア（拡張で索引を作らない）**: 起動オプション `ServerOptions.glide_index_file_only`（CLI `--glide-index-file-only`）を追加。オンのとき `GlideEngine` は辞書から索引を作らず、`<data_dir>/dict/nagi-glide.bin` が読めるまで「グライド利用不可」（認識結果が空 → `glide_input` は `consumed = false`、パニックしない。通常のキー入力・変換は影響なし）。ファイルが無い間は**認識のたびに（stat して）探し直す**ので、ホストアプリが後から置いた索引は、サーバー（セッション）を作り直さずに次のなぞりから使える。壊れた・書きかけのファイルは使わず、次のなぞりで再試行。**既定（デスクトップの imserver・xtask・Android の JNI）は従来どおり**（無ければ最初のなぞりで辞書から作る）
@@ -2808,3 +2808,40 @@ H-17 の限界・未実施点（left_context なし、1条件1回の測定、量
 - **macOS**: 設定画面に「モデル」タブ（`ModelCatalog.swift` / `ModelSettingsView.swift`、`imserver --install-data` / `--install-style-model` 実行ボタン＋直接 DL / 配布ページリンク）を追加。
 - **Windows 設定 UI**: `/api/data/status` に `catalog`（`download_url`・`page_url`・ライセンス・SHA-256）を追加し、「データ・ファイル」ページの各モデル取得ボタン横に直接 DL・配布ページリンクを表示。
 - **Web サイト**: `/support#models`（`web/src/routes/support/+page.svelte`）に全 4 モデルの直接 DL リンク・配布ページ・サイズ・ライセンス・ファイル名・SHA-256 一覧を追加。
+
+### H-168. Android H-146 不具合修正と `nagi-glide.bin` ローカル生成導線（2026-12-26、実装済み `a481e3a`・`6687418`、CI・実機確認待ち）
+
+- **H-146 不具合 2 件修正**:
+  - `KeyboardView.kt` の `sendText` / `cycleText` で `LayoutMode.ALPHA` も `onLetter` / `viaCore` 経路へ流し、`NagiImeService.kt` の `onCycleText` も `viaCore()` 基準へ揃えることで、JSON 英字レイアウトでも `keep_preedit_on_english` が効くようにした。
+  - `NagiEngine.kt` で `LatencyLog.record` の対象を打鍵・変換応答 RPC（`callKey` / `actionRepeat` 系）に限定し、`english_suggest` / `english_commit` や設定系 RPC が応答時間統計へ混入しないようにした。
+- **Android `nagi-glide.bin` ローカル生成導線（iOS H-84 方式へ統一）**: `core/jni/src/lib.rs` に `nativeNewWithFlags`（`NAGI_FLAG_GLIDE_INDEX_FILE_ONLY` 対応）と `nativeBuildGlideIndex`（`nagi_build_glide_index` ラッパー）を追加。Android 側へ `GlideIndexBuilder.kt` を新設し、辞書更新・設定 ON・アプリ起動時にバックグラウンド生成＋`NagiEngine` 起動時に古い索引（`needsBuild`）を削除して旧 39MB mmap が固定化しないようにした。
+
+### H-169. Windows `ITfFnConfigure`（`ITfFunctionProvider` 直接実装）・WoW64 上書き防止・診断同期（2026-12-26、実装済み `cb6f4c5`・`6687418`、実機確認待ち）
+
+- **`TextService` へ `ITfFunctionProvider` を直接実装**: 未アクティブ状態（`ActivateEx` 前）の Windows 11「言語のオプション」から `CoCreateInstance` → `QueryInterface(IID_ITfFunctionProvider)` → `GetFunction(GUID_NULL, IID_ITfFnConfigure)` を呼ぶ経路で `E_NOINTERFACE` になっていた抜けを解消。`GetFunction` は `guarded(...)` で包み、`*riid == ITfFnConfigure::IID` を先に判定して `!Sync` な `self.core`（`RefCell`）に触れずに `ConfigureFunction` を返す。
+- **`ConfigureFunction` の DLL 参照カウント保護・起動成否返却**: `ConfigureFunction` に生成時 `dll::add_object()` / `Drop` 時 `dll::release_object()` ガードを追加し、親 `TextService` 解放後の早期 `DllCanUnloadNow` を防止。`langbar.rs` / `configure.rs` で `shell_open` の成否を返すよう修正。
+- **WoW64 上書き防止と診断チェック同期**: 32bit（`x86`）登録時に共有 `HKLM\SOFTWARE\Microsoft\CTF\TIP` 側の 64bit `Display Description` を上書きしないガードを `register.rs` へ追加。`core/settings-ui/src/diag/checks.rs` の `REQUIRED_CATEGORIES` を 6 種（`TIPCAP_INPUTMODECOMPARTMENT` 含む）へ同期し、`diag/sys.rs` の COM プローブで `-STA`/`-MTA` 双方と `ITfFunctionProvider`（`provider_hr`: `no_provider` vs `HRESULT`）を検証（ASCII のみ・`x86_64-pc-windows-gnu` clippy 0 warnings）。
+
+### H-170. 学習済み語の一覧・個別削除 RPC と全設定 UI・2 プロセス同期（2026-12-26、実装済み `bb22caf`・`8884dc6`・`6687418`、CI・実機確認待ち）
+
+- **コア RPC（`core/protocol/src/userdict.rs`・`core/server/`）**: `list_learned_words`（`(reading, surface)` 集約・検索・ページング）と `forget_learned_word`（`runtime.learn_forget` + 即時 flush）を追加し、`cargo xtask gen-types` で `Protocol.swift` を更新。学習語はログへ出力せず、`get_learning_stats` の契約（件数と時刻のみ）を維持。
+- **2 プロセス間の `learning.tsv` / `learning-next.tsv` 同期**: `Runtime::sync_learning_from_disk()` を追加し、`(mtime, len)` の変化を検知して未フラッシュ時は 3 者マージ flush、クリーン時は再読込を `focus_in` / `list_learned_words` / `get_learning_stats` で実行。別プロセス（設定画面等）からの個別削除が起動中の拡張 / TSF 側メモリに残留・復活する問題と一覧の陳腐化を解消。
+- **全 4 設定 UI 対応**: Windows/Linux WebUI（`core/settings-ui/`、ホワイトリスト 2 経路追加・既定折りたたみの検索/一覧/個別削除）、macOS（`LearningSettingsView.swift`、`DisclosureGroup` + `.onChange` デバウンス検索 + 全削除連動）、iOS（`LearnedWordsView.swift`、検索/ページング/削除）、Android（`LearnedWordsDialog.kt`、検索/削除/dismiss 時コールバック解除）。
+
+### H-171. `TouchAction` 拡張と iOS スタイル変換実行 UI・範囲操作 UI・選択範囲単語登録・6 入力モード（2026-12-26、実装済み `6674183`・`8884dc6`・`6687418`、CI・実機確認待ち）
+
+- **コア `TouchAction` / タッチ入力モード**: `TouchAction::StyleAction(String)`・`TouchAction::ConvertSelection` を追加して `touch_to_action` へ接続（`Protocol.swift` 同期済み）。また `Engine::apply_reading` が `InputMode::ZenkakuAlnum`（全角変換確定）および `Alphanumeric` / `HankakuAlnum`（直接確定）を尊重するよう修正。
+- **iOS スタイル変換実行 UI**: `ProductSession.swift` でスタイルモデル配置時（既存・非 pristine `config.toml` 含む）に既定 `[[style.actions]]` 4 プリセットを書き出し、`focusIn()` でスタイルモデル配置変化を検知して再同期。`CandidateBar` に「✨」ボタンとプリセットチップ列を配置し、既存の `StyleBanner` と連動。
+- **iOS 範囲操作 UI & Android 選択変換**: `PreeditPart.selected` で選択文節をハイライトし、変換中に文節チップタップ移動＋操作バー（文節移動・区切り伸縮・範囲選択・選択変換・カナ/ひら/半角）を追加。Android の `toolbarScroll` にも「選択変換」ボタンを追加。
+- **iOS 選択範囲からの単語登録**: 非セキュア・未入力時に `hostSelectedText()` を検査して候補バーへ「単語登録」チップを表示し、拡張内フォームから `NagiUserDictStore`（`writeOwn` に `NagiFileLock` を統一し `ownIssues` 保護・ホスト側フォアグラウンド再読込付き）へ保存＋`reload_config`（`wordReading` の `lastRevision` 更新・ひらがな検証付き）。
+- **iOS `extended_input_modes`**: `SessionCapabilities` で `true` を宣言し、6 モード表示・切替メニュー（かな/英字レイアウト連動・`InputModeLogic` 全角変換・`restartCore` 後再同期）を実装。
+
+### H-172. グライド G5 実装と曖昧入力 F1 実データ計測（2026-12-26、実装済み `570559a`・`6687418`、実機未確認）
+
+- **グライド G5（3 要素実装・テスト全通過）**:
+  - **学習事前確率ブースト**: `core/glide/src/recognize.rs` に `recognize_with_prior` / `recognize_stats_with_prior`（`MAX_LEARN_BOOST = 2.0`、`GLIDE_LEARN_WEIGHT = 0.5`）を追加。`pipeline.rs` は認識 1 回につき 1 ロックで `Learner::best_scores_by_reading` スナップショットを取り（`secure_input` / 学習停止アプリ時は無効）、候補ごとのロック競合・全走査を回避。Enter 確定時もグライド由来語を学習へ通知。
+  - **左文脈による読み再順位付け**: `ConversionBackend::score_glide_readings`（既定実装付き）と `rerank_glide_readings`（`GLIDE_CONTEXT_WEIGHT = 0.5`、全件非有限時は認識順維持）を実装。
+  - **連続なぞり**: `[glide] continuous`（既定 `false`）を追加。有効時は直前語を自動確定せず `Composing` / `Converting` の末尾へ連結（`raw_map` 保持・`glide_input` 冒頭で `cancel_style_run` と `last_commit = None` を実行しスタイル変換との競合喪失を防止）。
+- **曖昧入力 F1 実データ計測（`nagi-fuzzy-eval --seed 1 --no-time-limit`、Mozc 822 文節 / 602 文）**:
+  - 辞書ベースライン: クリーン誤訂正 `4/822 (0.49%)`、一様打鍵ノイズ `p=0.05` Top-5 `47.1%` / Top-1 `42.7%`（p50 ≈ 1.2ms / p95 ≈ 3.2ms）、タッチ座標 M2 `σ=0.25` Top-5 `69.8%` / Top-1 `67.3%`、音韻ノイズ `p=0.05` Top-5 `57.1%` / Top-1 `54.0%`。
+  - **判断（`input.fuzzy.rescore = false` 維持）**: 現行 `LlmReadingScorer`（`zenz`）は読み条件付き確率 $P(s_i \mid \text{left}, r_i)$ を異読み比較に使っており構造的に精度悪化＋prefill 遅延が起きる。改善には読み非依存の `CandidateReranker`（`RerankPromptKind::Plain`、`qwen2.5-0.5b` / `sarashina2.2-0.5b` 等）を `ReadingScorer` へ接続しつつ、長正規化尤度と辞書/チャネルコストの結合式再較正および `LlamaContext` 保持・期限付き `CancelFlag` 連携を行う方針とする。
