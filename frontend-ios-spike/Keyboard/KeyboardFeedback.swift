@@ -14,6 +14,8 @@ enum NagiKeyMetrics {
     /// キーボード全体の高さ。候補バー 44 + 余白 12 = 56 は固定で、残りをキーの高さの倍率で伸縮する
     /// （倍率 1.0 で従来の 270）
     static var totalHeight: Double { 56 + 214 * current.heightScale }
+    /// 変換中に候補バーの下へ足す、文節の操作バーの高さ
+    static let convertBarHeight: CGFloat = 32
 }
 
 /// 互換モード（システムサウンド）の触覚・クリック音の再生。

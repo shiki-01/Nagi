@@ -180,7 +180,7 @@ enum ProductSession {
                     changed = true
                 } else if !updated.components(separatedBy: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "[style]" }) {
                     let sep = updated.hasSuffix("\n") ? "" : "\n"
-                    updated += "\(sep)\n[style]\nmodel_path = '\(styleModelPath)'\n"
+                    updated += "\(sep)\n[style]\nmodel_path = '\(styleModelPath)'\n" + StylePresets.tomlActions
                     changed = true
                 }
             }
@@ -200,7 +200,7 @@ enum ProductSession {
         // 本文が変わるのでハッシュも変わり、以前の生成物（誰も編集していないもの）は次の起動で作り直される
         body += "\n[input.fuzzy]\nenabled = true\n"
         if let styleModelPath = styleModelPath {
-            body += "\n[style]\nmodel_path = '\(styleModelPath)'\n"
+            body += "\n[style]\nmodel_path = '\(styleModelPath)'\n" + StylePresets.tomlActions
         }
         let config = "\(generatedMarker) body=\(bodyHash(body))\n" + body
         // 内容が同じなら書かない（ユーザー辞書画面を開くたびに更新時刻を進めて reload_config を誘発しない）

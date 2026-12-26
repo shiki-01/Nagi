@@ -618,3 +618,54 @@ fn equals_gives_the_answer_via_insert_reading() {
     let s = cand_surfaces(&r);
     assert!(s.iter().any(|x| x.contains('3')), "{s:?}");
 }
+
+/// `TouchAction::StyleAction` はスタイル変換の要求を積み、未入力では消費しない
+#[test]
+fn style_action_queues_a_style_request() {
+    let mut e = engine();
+    let action = TouchAction::StyleAction("polite".into());
+    assert!(
+        !e.perform_action("s", &action).consumed,
+        "未入力では消費しない"
+    );
+    e.insert_reading("s", &ReadingInput::Text("かな".into()));
+    let r = e.perform_action("s", &action);
+    assert!(r.consumed);
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::StyleAction);
+    let req = e.take_style_request().expect("要求が積まれる");
+    assert_eq!(
+        (req.style_id.as_str(), req.text.as_str()),
+        ("polite", "かな")
+    );
+}
+
+/// `TouchAction::ConvertSelection` は入力中なら変換を始め、変換中は消費したまま変換中に留まる
+#[test]
+fn convert_selection_starts_and_keeps_converting() {
+    let mut e = engine();
+    assert!(
+        !e.perform_action("s", &TouchAction::ConvertSelection)
+            .consumed
+    );
+    e.insert_reading("s", &ReadingInput::Text("かな".into()));
+    let r = e.perform_action("s", &TouchAction::ConvertSelection);
+    assert!(r.consumed);
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::Converting);
+    assert!(
+        e.perform_action("s", &TouchAction::ConvertSelection)
+            .consumed
+    );
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::Converting);
+}
+
+/// Android など JSON で渡すフロントとの取り決め（serde の形式）
+#[test]
+fn new_touch_actions_serialize_as_expected() {
+    let v = serde_json::to_value(TouchAction::ConvertSelection).unwrap();
+    assert_eq!(v, serde_json::json!({"type": "convert_selection"}));
+    let v = serde_json::to_value(TouchAction::StyleAction("polite".into())).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"type": "style_action", "content": "polite"})
+    );
+}

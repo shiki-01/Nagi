@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import Combine
 
 /// 製品版キーボードと検証用の画面（Probe）の切り替え
 final class KeyboardScreen: ObservableObject {
@@ -14,6 +15,8 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
     private var hostingController: UIHostingController<AnyView>?
     /// キーボード全体の高さの制約（設定の高さの倍率で、focusIn のたびに更新する）
     private var heightConstraint: NSLayoutConstraint?
+    /// 変換中かの変化を見て、文節の操作バーの分だけ高さを足す
+    private var convertingObserver: AnyCancellable?
     /// 直近に見た入力欄の識別子（`textDocumentProxy.documentIdentifier`）。変わったら入力欄が切り替わっている
     private var lastDocumentIdentifier: UUID?
 
@@ -138,8 +141,14 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
         NagiKeyFeedback.fullAccess = hasFullAccess
         NagiKeyFeedback.prepare()
         // focusIn で読み直した設定の高さを反映する
-        heightConstraint?.constant = CGFloat(NagiKeyMetrics.totalHeight)
+        applyKeyboardHeight()
         applyTheme()
+    }
+
+    /// キーボード全体の高さ。変換中は候補バーの下に文節の操作バーが入るので、その分だけ高くする
+    private func applyKeyboardHeight() {
+        let extra = (model?.isConverting ?? false) ? NagiKeyMetrics.convertBarHeight : 0
+        heightConstraint?.constant = CGFloat(NagiKeyMetrics.totalHeight) + extra
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -269,6 +278,8 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
     private func attachModel(_ model: KeyboardModel) {
         model.host = self
         self.model = model
+        convertingObserver = model.$isConverting.removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyKeyboardHeight() }
         let probeView = KeyboardSwiftUIView(
             store: store,
             insertTextHandler: { [weak self] text in
@@ -286,7 +297,7 @@ class KeyboardViewController: UIInputViewController, KeyboardHost {
             model.focusIn()
         }
         // focusIn で読み直した設定の高さを反映する
-        heightConstraint?.constant = CGFloat(NagiKeyMetrics.totalHeight)
+        applyKeyboardHeight()
         applyTheme()
     }
 

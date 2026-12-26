@@ -11,7 +11,13 @@ struct NagiKeyboardView: View {
     var body: some View {
         VStack(spacing: 0) {
             CandidateBar(model: model, onShowProbes: onShowProbes)
-            if model.ios.oneHanded == "off" {
+            if model.isConverting && !model.isRegisteringWord {
+                ConvertOperationBar(model: model)
+            }
+            if model.isRegisteringWord {
+                WordRegisterView(model: model)
+                    .padding(CGFloat(model.metrics.padding))
+            } else if model.ios.oneHanded == "off" {
                 padArea
                     .padding(CGFloat(model.metrics.padding))
             } else {
@@ -1220,8 +1226,12 @@ private struct CandidateBar: View {
                     if model.reconvertTarget != nil {
                         ReconvertChip { model.performReconvert() }
                     }
+                    if model.registerWordCandidate != nil {
+                        WordRegisterChip { model.openWordRegister() }
+                    }
                     ToolbarRow(model: model)
                 }
+                InputModeMenu(model: model)
                 if let warning = model.warning {
                     Text(warning)
                         .font(.system(size: 11))
@@ -1232,11 +1242,11 @@ private struct CandidateBar: View {
                 if model.isConverting && model.preeditParts.count > 1 {
                     // 変換中で文節が複数あれば、注目文節を太字・アクセント色で区別する
                     // （iOS の marked text には属性を付けられないため、ここが注目文節の主な表示）
-                    segmentsText(model.preeditParts)
-                        .font(.system(size: 14))
-                        .underline()
-                        .lineLimit(1)
+                    SegmentChips(model: model)
                 }
+                if model.showingStylePicker {
+                    StylePickerRow(model: model)
+                } else {
                 // 入力中の読みの文字列は出さない（ホストの下線つきの文字で見える）。候補だけを一列に並べる
                 // 入力中の候補は読みの接頭辞の分まで 100 件を超えることがある（H-58）ので、遅延して並べる。
                 // 候補が入れ替わったら先頭へ戻す（id を変えて作り直す）。
@@ -1282,10 +1292,19 @@ private struct CandidateBar: View {
                         onDismiss: { model.dismissRetroReview() }
                     )
                 }
+                }
+                // スタイル変換（✨）: 入力中でスタイルモデルがあるときだけ。押すとプリセットの列に切り替わる
+                if model.hasPreedit && model.styleModelAvailable {
+                    BarIconButton(
+                        systemName: model.showingStylePicker ? "xmark" : "sparkles",
+                        label: model.showingStylePicker ? "スタイル変換を閉じる" : "スタイル変換",
+                        identifier: "candidate.styleToggle"
+                    ) { model.showingStylePicker.toggle() }
+                }
                 // 次語予測は展開パネルを使わない（候補数が少なく、選ぶとそのまま挿入される）。
                 // 押せる範囲は矢印だけでなく、候補バーの高さいっぱい
                 // 英字入力の予測候補（H-146）も、件数が少ないので展開パネルを使わない
-                if !model.candidates.isEmpty && !model.isNextWordCandidates && !model.isEnglishSuggestions {
+                if !model.showingStylePicker && !model.candidates.isEmpty && !model.isNextWordCandidates && !model.isEnglishSuggestions {
                     ExpandToggle(expanded: model.isExpanded) { model.isExpanded.toggle() }
                 }
                 // 確定直後の次語候補は、右端の × で破棄できる
@@ -1307,16 +1326,6 @@ private struct CandidateBar: View {
         .frame(height: 44)
         // 塗らない: システムのキーボードの背景（またはレイアウトの `background`）がそのまま見えて、
         // 候補バー・キー・フッターが一体に見える
-    }
-
-    /// 文節ごとの Text を連結する（注目文節は太字・アクセント色、ほかは secondary）
-    private func segmentsText(_ parts: [KeyboardModel.PreeditPart]) -> Text {
-        parts.reduce(Text(verbatim: "")) { result, part in
-            let piece: Text = part.focused
-                ? Text(verbatim: part.text).bold().foregroundColor(themeAccent)
-                : Text(verbatim: part.text).foregroundColor(.secondary)
-            return result + piece
-        }
     }
 }
 
@@ -1683,5 +1692,272 @@ private struct ExpandedCandidates: View {
         }
         // 現在のレイアウトのキー領域の高さに合わせる
         .frame(height: padHeight(model))
+    }
+}
+
+// MARK: - 変換中の文節の操作
+
+/// 変換中の文節の並び。タップした文節へ注目を移す。注目文節は太字・アクセント色、複数文節の選択範囲は背景を塗る
+/// （iOS の marked text には属性を付けられないため、ここが注目・選択の主な表示）
+private struct SegmentChips: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(model.preeditParts) { part in
+                    Text(verbatim: part.text)
+                        .font(.system(size: 14, weight: part.focused ? .bold : .regular))
+                        .foregroundColor(part.focused ? themeAccent : .secondary)
+                        .underline()
+                        .lineLimit(1)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(part.selected ? themeAccent.opacity(0.25) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            NagiKeyFeedback.keyDown()
+                            model.moveFocus(to: part.id)
+                        }
+                        .accessibilityLabel(part.text)
+                        .accessibilityIdentifier("segment.\(part.id)")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAddTraits(part.focused ? .isSelected : [])
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 220)
+    }
+}
+
+/// 変換中に候補バーの下へ出す、文節の操作バー（横スクロール）。高さは `NagiKeyMetrics.convertBarHeight`
+private struct ConvertOperationBar: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                OperationButton("◀文節", id: "moveLeft") { model.moveFocus(.left) }
+                OperationButton("文節▶", id: "moveRight") { model.moveFocus(.right) }
+                OperationButton("縮", id: "shrink") { model.resizeSegment(.left) }
+                OperationButton("伸", id: "grow") { model.resizeSegment(.right) }
+                OperationButton("選択◀", id: "selectLeft") { model.extendSelection(.left) }
+                OperationButton("選択▶", id: "selectRight") { model.extendSelection(.right) }
+                OperationButton("選択変換", id: "convertSelection") { model.convertSelection() }
+                OperationButton("カナ", id: "katakana") { model.toKatakana() }
+                OperationButton("ひら", id: "hiragana") { model.toHiragana() }
+                OperationButton("半角", id: "halfwidth") { model.toHalfwidth() }
+            }
+            .padding(.horizontal, 8)
+        }
+        .frame(height: NagiKeyMetrics.convertBarHeight)
+    }
+}
+
+private struct OperationButton: View {
+    let title: String
+    let id: String
+    let action: () -> Void
+
+    init(_ title: String, id: String, action: @escaping () -> Void) {
+        self.title = title
+        self.id = id
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: {
+            NagiKeyFeedback.keyDown()
+            action()
+        }) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(Color(UIColor.label))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(UIColor.systemBackground)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("convert.\(id)")
+    }
+}
+
+// MARK: - スタイル変換
+
+/// ✨ で出すスタイルのプリセットの列（敬語 / くだけた / 簡潔 / 校正）。選ぶとスタイル変換を実行して候補の列へ戻る。
+/// 実行中の表示・キャンセル・エラーは既存の `StyleBanner`（候補バーのメッセージ）がそのまま受ける
+private struct StylePickerRow: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(StylePresets.all, id: \.id) { preset in
+                    Button(action: {
+                        NagiKeyFeedback.keyDown()
+                        model.runStyle(preset.id)
+                    }) {
+                        Text(preset.chipLabel)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(themeAccentForeground)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(themeAccent))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("style.\(preset.id)")
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 入力モード
+
+/// 入力モードの短縮ラベル
+private func inputModeLabel(_ mode: InputMode) -> String {
+    switch mode {
+    case .hiragana: return "あ"
+    case .katakana: return "カ"
+    case .hankakuKatakana: return "ｶ"
+    case .zenkakuAlnum: return "Ａ"
+    case .hankakuAlnum: return "A"
+    case .alphanumeric: return "英"
+    }
+}
+
+private func inputModeName(_ mode: InputMode) -> String {
+    switch mode {
+    case .hiragana: return "ひらがな"
+    case .katakana: return "全角カタカナ"
+    case .hankakuKatakana: return "半角カタカナ"
+    case .zenkakuAlnum: return "全角英数"
+    case .hankakuAlnum: return "半角英数"
+    case .alphanumeric: return "英数（直接入力）"
+    }
+}
+
+/// 候補バーの右端の入力モード切替（現在のモードの短縮ラベル。タップで 6 種のメニュー）。
+/// 画面のレイアウト（かな・英字・数字…）の切替とは別
+private struct InputModeMenu: View {
+    @ObservedObject var model: KeyboardModel
+    private static let modes: [InputMode] = [.hiragana, .katakana, .hankakuKatakana, .zenkakuAlnum, .hankakuAlnum, .alphanumeric]
+
+    var body: some View {
+        Menu {
+            ForEach(Self.modes, id: \.self) { mode in
+                Button(action: { model.setInputMode(mode) }) {
+                    if mode == model.currentInputMode {
+                        Label("\(inputModeLabel(mode)) \(inputModeName(mode))", systemImage: "checkmark")
+                    } else {
+                        Text("\(inputModeLabel(mode)) \(inputModeName(mode))")
+                    }
+                }
+            }
+        } label: {
+            Text(inputModeLabel(model.currentInputMode))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Color(UIColor.label))
+                .frame(width: 32, height: 30)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(UIColor.systemBackground)))
+        }
+        .accessibilityLabel("入力モード: \(inputModeName(model.currentInputMode))")
+        .accessibilityIdentifier("candidate.inputMode")
+    }
+}
+
+// MARK: - 単語登録
+
+private struct WordRegisterChip: View {
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: {
+            NagiKeyFeedback.keyDown()
+            onTap()
+        }) {
+            HStack(spacing: 4) {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 13))
+                Text("単語登録")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundColor(Color(UIColor.label))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(UIColor.systemBackground)))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityIdentifier("candidate.registerWord")
+    }
+}
+
+/// キーボード内の単語登録ビュー（表記・読み・品詞）。拡張の中には文字入力の手段が無いので、表記は選択した文字列、
+/// 読みはコアが付けた読み（かなだけの表記ならそのもの）を使う。読みが得られないときは登録できない
+private struct WordRegisterView: View {
+    @ObservedObject var model: KeyboardModel
+
+    var body: some View {
+        let draft = model.wordRegisterDraft
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("単語登録").font(.system(size: 15, weight: .bold))
+                Spacer(minLength: 0)
+                switch model.wordRegisterResult {
+                case .saved:
+                    Text("登録しました").font(.system(size: 13)).foregroundColor(.green)
+                case .failed(let message):
+                    Text(message).font(.system(size: 12)).foregroundColor(.red).lineLimit(2)
+                case nil:
+                    EmptyView()
+                }
+            }
+            field("表記", draft.surface)
+            field("読み", draft.reading.isEmpty ? "（読みを取得できません）" : draft.reading)
+            HStack {
+                Text("品詞").font(.system(size: 13)).foregroundColor(.secondary).frame(width: 36, alignment: .leading)
+                Menu {
+                    ForEach(NagiUserDictStore.posChoices, id: \.self) { pos in
+                        Button(pos) { model.wordRegisterDraft.pos = pos }
+                    }
+                } label: {
+                    Text(draft.pos + " ▾")
+                        .font(.system(size: 15))
+                        .foregroundColor(Color(UIColor.label))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(UIColor.systemBackground)))
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Button("キャンセル") { model.closeWordRegister() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("wordRegister.cancel")
+                Button("登録") { model.submitWordRegister() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(draft.reading.isEmpty || model.wordRegisterResult == .saved)
+                    .accessibilityIdentifier("wordRegister.submit")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).font(.system(size: 13)).foregroundColor(.secondary).frame(width: 36, alignment: .leading)
+            Text(verbatim: value)
+                .font(.system(size: 16))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(UIColor.systemBackground)))
+        }
     }
 }

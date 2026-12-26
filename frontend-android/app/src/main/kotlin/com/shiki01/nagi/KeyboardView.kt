@@ -2021,6 +2021,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
             Tool("区切り伸", "文節の区切りを伸ばす", "resize_segment", "right"),
             Tool("選択◀", "選択範囲を左へ広げる", "extend_selection", "left"),
             Tool("選択▶", "選択範囲を右へ広げる", "extend_selection", "right"),
+            Tool("選択変換", "選択した文節だけ再変換", "convert_selection", null),
             Tool("カタカナ", "カタカナに変換", "to_katakana", null),
             Tool("ひらがな", "ひらがなに変換", "to_hiragana", null),
             Tool("半角", "半角に変換", "to_hankaku", null),

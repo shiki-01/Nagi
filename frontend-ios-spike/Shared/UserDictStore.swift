@@ -50,6 +50,45 @@ enum NagiUserDictStore {
     static func serialize(_ entries: [NagiUserDictEntry]) -> String { NagiMozcTSV.serialize(entries) }
     static func validate(_ entry: inout NagiUserDictEntry) -> String? { NagiMozcTSV.validate(&entry) }
 
+    // MARK: - キーボード拡張からの 1 語登録
+
+    /// 編集対象のファイルへ 1 語を追加する（`<user_dir>/nagi-user.tsv.lock` の排他ロック下で読み直して書く）。
+    /// 失敗は理由の文字列で返す（書き込めない・件数上限・重複など。クラッシュさせない）
+    static func registerWord(surface: String, reading: String, pos: String) -> WordRegisterResult {
+        var entry = NagiUserDictEntry(reading: reading, surface: surface, pos: pos, comment: "")
+        if let error = validate(&entry) { return .failed(error) }
+        let location = locate()
+        guard let userDict = location.userDict, let userDir = location.userDir else {
+            return .failed(location.message ?? "保存先を作れません")
+        }
+        var result = WordRegisterResult.failed("ユーザー辞書を更新できませんでした（フルアクセスを確かめてください）")
+        // ロックを取れなければ本体は走らず、初期値の失敗のまま返す
+        _ = NagiFileLock.withExclusive(path: userDir.appendingPathComponent("\(ownFileName).lock").path) {
+            let snapshot = load(userDict: userDict)
+            if let error = snapshot.ownError {
+                result = .failed(error)
+                return false
+            }
+            if (snapshot.own + snapshot.readOnly).contains(where: { $0.duplicateKey == entry.duplicateKey }) {
+                result = .failed("同じ読みと表記が登録済みです")
+                return false
+            }
+            if snapshot.own.count >= maxOwnEntries {
+                result = .failed("登録できる件数の上限（\(maxOwnEntries) 件）です")
+                return false
+            }
+            do {
+                try writeOwn(snapshot.own + [entry], userDict: userDict, userDir: userDir)
+                result = .saved
+                return true
+            } catch {
+                result = .failed("保存できませんでした（\(error.localizedDescription)）")
+                return false
+            }
+        }
+        return result
+    }
+
     // MARK: - ファイル
 
     private static func isDictFile(_ url: URL) -> Bool {

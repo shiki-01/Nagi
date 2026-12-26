@@ -824,6 +824,10 @@ pub enum TouchAction {
     ToHiragana,
     /// 半角化
     ToHankaku,
+    /// 選択範囲（注目文節〜選択末尾）のみ再変換
+    ConvertSelection,
+    /// スタイル変換をプリセット ID で実行（`[[style.actions]]` の `id`）
+    StyleAction(String),
     /// 入力モードのトグル
     ToggleMode,
     /// 入力モードを設定

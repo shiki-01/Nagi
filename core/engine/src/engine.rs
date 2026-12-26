@@ -1497,6 +1497,8 @@ impl Engine {
             TouchAction::ToKatakana => Action::ToKatakana,
             TouchAction::ToHiragana => Action::ToHiragana,
             TouchAction::ToHankaku => Action::ToHankaku,
+            TouchAction::ConvertSelection => Action::ConvertSelection,
+            TouchAction::StyleAction(id) => Action::StyleAction(id.clone()),
             TouchAction::ToggleMode => Action::ToggleMode,
             TouchAction::SetMode(mode) => Action::SetMode(*mode),
             TouchAction::UndoCommit => Action::UndoCommit,

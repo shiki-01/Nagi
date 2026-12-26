@@ -226,6 +226,11 @@ final class NagiSession {
         ))
     }
 
+    /// 未確定状態を確定せずに破棄する（`reset`）
+    func reset() -> ProcessKeyResult? {
+        request("reset", SessionParams(session_id: sessionId))
+    }
+
     func focusIn() -> ProcessKeyResult? {
         request("focus_in", SessionParams(session_id: sessionId))
     }

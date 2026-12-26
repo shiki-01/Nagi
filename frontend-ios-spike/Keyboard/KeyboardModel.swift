@@ -53,6 +53,8 @@ final class KeyboardModel: ObservableObject {
         let id: Int
         let text: String
         let focused: Bool
+        /// 複数文節の選択範囲（`PreeditView.selection`）に含まれるか
+        var selected: Bool = false
     }
     /// 変換中（注目文節あり）の文節列。変換中でなければ空
     @Published private(set) var preeditParts: [PreeditPart] = []
@@ -121,6 +123,20 @@ final class KeyboardModel: ObservableObject {
     @Published private(set) var retroReviewSurface: String?
     /// 再変換（`exp.reconvert`）の対象になっているホストの選択文字列。チップを出さないときは nil
     @Published private(set) var reconvertTarget: String?
+    /// 単語登録の対象になっているホストの選択文字列。チップを出さないときは nil
+    @Published private(set) var registerWordCandidate: String?
+    /// 単語登録ビューを開いているか
+    @Published private(set) var isRegisteringWord = false
+    /// 単語登録ビューの内容（表記・読み・品詞）と結果の表示
+    @Published var wordRegisterDraft = WordRegisterDraft()
+    /// 単語登録ビューの結果（成功は緑、失敗は赤で出す）
+    @Published private(set) var wordRegisterResult: WordRegisterResult?
+    /// スタイル変換モデルが配置されているか（候補バーの ✨ の表示判定。focusIn で確かめ直す）
+    @Published private(set) var styleModelAvailable = false
+    /// スタイルのプリセット列（候補バーの ✨ で切り替える）を出しているか
+    @Published var showingStylePicker = false
+    /// コアが返した現在の入力モード（`extended_input_modes` を宣言しているので 6 種すべてが来る）
+    @Published private(set) var currentInputMode: InputMode = .hiragana
     /// スタイル変換の進行中（`notify` の `style_pending`）。`style_done` で即消去する
     @Published private(set) var stylePendingMessage: String?
     /// スタイル変換の失敗（`notify` の `style_error`）など、一時的なエラーバナー。自動消去後は nil
@@ -1204,6 +1220,9 @@ final class KeyboardModel: ObservableObject {
             restartCore(noLLM: dictionaryOnly, reason: "focusIn: no session")
         }
         reloadIOSSettings()
+        styleModelAvailable = ProductSession.preferredStyleModelPath(store: store) != nil
+        showingStylePicker = false
+        closeWordRegister()
         // 表示のたびに履歴ページは閉じた状態から始め、クリップボードが変わっていれば履歴に取り込む
         closeClipboardHistory()
         captureClipboardHistory()
@@ -1569,6 +1588,7 @@ final class KeyboardModel: ObservableObject {
             DiagLog.log(parts.joined(separator: " "))
         }
         lastRevision = max(lastRevision, result.revision)
+        if let mode = result.mode, mode != currentInputMode { currentInputMode = mode }
         if let n = result.delete_before, n > 0 {
             dismissRetroReview()
             hostDeleteBackward(Int(n))
@@ -1617,10 +1637,15 @@ final class KeyboardModel: ObservableObject {
         if let focus = view.focus {
             let focused = Int(focus)
             preeditParts = view.segments.enumerated().map { index, segment in
-                PreeditPart(id: index, text: segment.surface, focused: index == focused)
+                // 選択範囲（UTF-16）と文節の範囲が重なれば選択中
+                let selected = view.selection.map {
+                    segment.range.start < $0.end && $0.start < segment.range.end
+                } ?? false
+                return PreeditPart(id: index, text: segment.surface, focused: index == focused, selected: selected)
             }
         } else {
             preeditParts = []
+            showingStylePicker = false
         }
         segmentCount = view.segments.count
         focusIndex = view.focus.map { Int($0) }
@@ -1788,16 +1813,126 @@ extension KeyboardModel {
         if !savedMarked.isEmpty { applier.setMarked(savedMarked, cursor: savedCursor) }
     }
 
-    /// 選択中のテキストが再変換の対象になるかを更新する
+    /// 選択中のテキストが再変換・単語登録の対象になるかを更新する（ホストの選択は 1 回だけ読む）
     func refreshReconvertTarget() {
-        let canQuery = ios.reconvertEnabled && !hasPreedit && !isSecureInputActive
+        let selected = !hasPreedit && !isSecureInputActive ? host?.hostSelectedText() : nil
         let target = ReconvertGuard.targetText(
             enabled: ios.reconvertEnabled,
             hasPreedit: hasPreedit,
             isSecure: isSecureInputActive,
-            selected: canQuery ? host?.hostSelectedText() : nil
+            selected: ios.reconvertEnabled ? selected : nil
         )
         if reconvertTarget != target { reconvertTarget = target }
+        let word = WordRegisterLogic.candidate(selected: selected, hasPreedit: hasPreedit, isSecure: isSecureInputActive)
+        if registerWordCandidate != word { registerWordCandidate = word }
+    }
+
+    // MARK: - 単語登録（選択範囲 → ユーザー辞書）
+
+    /// 登録ビューを開く。読みは、かなだけの表記ならそのまま、漢字などを含むならコアの再変換で得た読みを初期値にする
+    /// （拡張の中では読みを自由に打てないため。得られなければ空のままで登録できない）
+    func openWordRegister() {
+        guard let surface = registerWordCandidate, !hasPreedit, !isSecureInputActive else { return }
+        toggleState = nil
+        wordRegisterResult = nil
+        wordRegisterDraft = WordRegisterDraft(surface: surface, reading: wordReading(of: surface) ?? "")
+        isRegisteringWord = true
+        isExpanded = false
+    }
+
+    func closeWordRegister() {
+        guard isRegisteringWord || wordRegisterResult != nil else { return }
+        isRegisteringWord = false
+        wordRegisterResult = nil
+    }
+
+    /// 入力内容でユーザー辞書へ保存し、成功したらコアに読み直させる
+    func submitWordRegister() {
+        let draft = wordRegisterDraft
+        let result = NagiUserDictStore.registerWord(surface: draft.surface, reading: draft.reading, pos: draft.pos)
+        wordRegisterResult = result
+        guard result == .saved else {
+            DiagLog.log("word register failed")
+            return
+        }
+        DiagLog.log("word register saved")
+        if let session = session, session.reloadConfig() == nil, !session.lastRequestWasRPCError {
+            noteCoreFailure("reload_config")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, self.wordRegisterResult == .saved else { return }
+            self.closeWordRegister()
+        }
+    }
+
+    /// 表記の読み。かなだけなら表記から、そうでなければコアの再変換の文節の読みをつなげる（ホストには反映しない）
+    private func wordReading(of surface: String) -> String? {
+        if let kana = WordRegisterLogic.kanaReading(of: surface) { return kana }
+        guard let session = session, let result = session.reconvert(text: surface) else { return nil }
+        let reading = result.preedit?.segments.map { $0.reading }.joined()
+        // 再変換で始まった状態は、ホストへ反映せずに捨てる
+        _ = session.reset()
+        guard let reading = reading, !reading.isEmpty else { return nil }
+        return reading
+    }
+
+    // MARK: - スタイル変換・範囲操作・モード
+
+    /// 候補バーの ✨ で出したプリセットを実行する（入力中・変換中の文字列全体が対象。結果は通知で反映される）
+    func runStyle(_ id: String) {
+        showingStylePicker = false
+        toggleState = nil
+        send("style_action") { $0.perform(.styleAction(id)) }
+    }
+
+    /// 変換中の注目文節を `index` の文節へ移す（現在の注目との差だけ ←/→ を送る）
+    func moveFocus(to index: Int) {
+        guard isConverting, let current = focusIndex, index != current, (0..<segmentCount).contains(index) else { return }
+        toggleState = nil
+        let direction: TouchDirection = index > current ? .right : .left
+        for _ in 0..<abs(index - current) {
+            send("move_focus \(direction.rawValue)") { $0.perform(.moveFocus(direction)) }
+        }
+    }
+
+    func moveFocus(_ direction: TouchDirection) {
+        guard isConverting else { return }
+        toggleState = nil
+        send("move_focus \(direction.rawValue)") { $0.perform(.moveFocus(direction)) }
+    }
+
+    func resizeSegment(_ direction: TouchDirection) {
+        guard isConverting else { return }
+        toggleState = nil
+        send("resize_segment \(direction.rawValue)") { $0.perform(.resizeSegment(direction)) }
+    }
+
+    func extendSelection(_ direction: TouchDirection) {
+        guard isConverting else { return }
+        toggleState = nil
+        send("extend_selection \(direction.rawValue)") { $0.perform(.extendSelection(direction)) }
+    }
+
+    func convertSelection() {
+        guard isConverting else { return }
+        toggleState = nil
+        send("convert_selection") { $0.perform(.convertSelection) }
+    }
+
+    func toKatakana() { performConversionAction("to_katakana", .toKatakana) }
+    func toHiragana() { performConversionAction("to_hiragana", .toHiragana) }
+    func toHalfwidth() { performConversionAction("to_hankaku", .toHankaku) }
+
+    private func performConversionAction(_ label: String, _ action: TouchAction) {
+        guard hasPreedit else { return }
+        toggleState = nil
+        send(label) { $0.perform(action) }
+    }
+
+    /// 入力モードを切り替える（コアが応答の `mode` で返し、`currentInputMode` が追従する）
+    func setInputMode(_ mode: InputMode) {
+        toggleState = nil
+        send("set_mode") { $0.perform(.setMode(mode)) }
     }
 
     /// 選択中のテキストを再変換する（`reconvert` RPC → 変換中状態と候補表示へ移行）

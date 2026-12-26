@@ -1680,6 +1680,10 @@ public enum TouchAction: Codable {
 	case toHiragana
 	/// 半角化
 	case toHankaku
+	/// 選択範囲（注目文節〜選択末尾）のみ再変換
+	case convertSelection
+	/// スタイル変換をプリセット ID で実行（`[[style.actions]]` の `id`）
+	case styleAction(String)
 	/// 入力モードのトグル
 	case toggleMode
 	/// 入力モードを設定
@@ -1709,6 +1713,8 @@ public enum TouchAction: Codable {
 			toKatakana = "to_katakana",
 			toHiragana = "to_hiragana",
 			toHankaku = "to_hankaku",
+			convertSelection = "convert_selection",
+			styleAction = "style_action",
 			toggleMode = "toggle_mode",
 			setMode = "set_mode",
 			undoCommit = "undo_commit"
@@ -1793,6 +1799,14 @@ public enum TouchAction: Codable {
 			case .toHankaku:
 				self = .toHankaku
 				return
+			case .convertSelection:
+				self = .convertSelection
+				return
+			case .styleAction:
+				if let content = try? container.decode(String.self, forKey: .content) {
+					self = .styleAction(content)
+					return
+				}
 			case .toggleMode:
 				self = .toggleMode
 				return
@@ -1858,6 +1872,11 @@ public enum TouchAction: Codable {
 			try container.encode(CodingKeys.toHiragana, forKey: .type)
 		case .toHankaku:
 			try container.encode(CodingKeys.toHankaku, forKey: .type)
+		case .convertSelection:
+			try container.encode(CodingKeys.convertSelection, forKey: .type)
+		case .styleAction(let content):
+			try container.encode(CodingKeys.styleAction, forKey: .type)
+			try container.encode(content, forKey: .content)
 		case .toggleMode:
 			try container.encode(CodingKeys.toggleMode, forKey: .type)
 		case .setMode(let content):

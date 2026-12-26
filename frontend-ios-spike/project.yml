@@ -214,6 +214,9 @@ targets:
       # 確定後の見直し（retro_review）・再変換ガード・スタイルエラー文言・括弧自動閉じ・詳細設定の純粋ロジック
       - path: Shared/RetroReviewOffer.swift
       - path: Shared/ReconvertGuard.swift
+      # 単語登録の対象判定・スタイルの既定プリセット（純粋なロジック）
+      - path: Shared/WordRegister.swift
+      - path: Shared/StylePresets.swift
       - path: Shared/StyleNotify.swift
       - path: Shared/AccentColorMath.swift
       - path: Shared/DiagLogLimit.swift
