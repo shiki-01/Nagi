@@ -1,6 +1,6 @@
 # 計画: 英語の自動判定（日英混在入力）
 
-状態: **段階 1 実装済み**（2026-10-23。§6 の 1〜4）。段階 2・3 と学習による補正（§6 の 5）は未着手。決定ログは `docs/decisions.md` H-47（計画）・**H-51（段階 1 の実装・閾値の根拠・実測）**。
+状態: **段階 1〜3・学習補正・アプリ別上書き・`--install-data` 組み込みまで実装済み**（段階 1: 2026-10-23 H-51、綴り候補: 2026-10-27 H-70、段階 2/3・学習・上書き: 2026-12-15 **H-157**）。未実装として残るのは日英混在の格子分割（§2）・例外語リスト・実機精度確認のみ。決定ログは `docs/decisions.md` H-47（計画）・H-51（段階 1）・H-157（段階 2/3・学習・上書き）。
 
 ## 目的
 
@@ -79,10 +79,11 @@ raw のキー列に対して、日本語（ローマ字として読める区間�
 
 調査した IME（Meltype、2026-10-23）は、同様の「日英の自動判定」を中核機能として持つ。判定の強さを 4 段階から選ばせ、英語にした語を学習し、コード系アプリでは英数を既定にする。**Meltype は GPL-3.0 なので、コードの転用はしない**（Nagi は MIT OR Apache-2.0）。機能の考え方を参考にするだけにとどめ、実装は仕様から独立して行う。
 
-## 段階 1 実装済み（2026-10-23、H-51）
+## 段階 1〜3 実装済み（2026-10-23 H-51、2026-12-15 H-157）
 
-- 実装: `core/english`（特徴量・fst 語彙・判定）、`ConversionBackend::english_level`、Space の候補への ASCII の追加（High = 2 番目 / Mid = 4 番目 / それ以外は従来の末尾）、`cargo xtask fetch-english`（SCOWL 2020.12.07、SHA-256 検証、`data/english/words.fst`）、設定 `[input.auto_english] mode`（`standard`/`aggressive` は段階 2・3 の予約で、現状は `conservative` と同じ）。**自動では変えない**。語彙が無くても特徴量だけで動く（劣化動作）
+- 段階 1（H-51）: `core/english`（特徴量・fst 語彙・判定）、`ConversionBackend::english_level`、Space の候補への ASCII の追加（High = 2 番目 / Mid = 4 番目 / それ以外は従来の末尾）、`cargo xtask fetch-english`（SCOWL 2020.12.07、SHA-256 検証、`data/english/words.fst`）、設定 `[input.auto_english] mode`（既定 `conservative`）。語彙が無くても特徴量だけで動く（劣化動作）
 - 評価コーパス（自作 475 行、`bench/auto-english/corpus.tsv`）での実測（実機構成 = SCOWL + Mozc 辞書）: **誤判定（日本語・日英混在 281 件を英語と判定）0 件（Mid 以上も High も 0.00%）、取りこぼし（英語 169 件）Mid 以上 9.5%（16 件）・High 24.9%（42 件）**。語彙なしの劣化動作は取りこぼし 59.2%（誤判定は同じく 0）。取りこぼしの内訳は、日本語優先の曖昧語（`the` `button` `token`）と、語彙に無い技術用語（`kubernetes` `redis` `json` など。ユーザー辞書・学習で補う前提）
 - 追加した設計判断: 日英が混ざる入力（`typescript` → `tyぺscりpt`）は、全体が英語らしいときに限り入力全体を 1 文節にして ASCII を候補に出す（文節ごとの変換では全体の ASCII を出せないため。曖昧入力と同じ作り）。詳細と迷った判断は H-51
 - 綴りの「もしかして」（`typscript` → `typescript`）は 2026-10-27 に実装（H-70）
-- 未実装: 日英の切り分け（§2 の格子。段階 2 以降）、アプリごとの上書き・例外語リスト、学習による補正、段階 2・3、語彙の `--install-data` への組み込み、実機での確認
+- 段階 2・3・学習補正・アプリ別上書き・配布組み込み（H-157）: 段階 2 `standard`（High 時に先頭候補へ ASCII 昇格）・段階 3 `aggressive`（Composing 中に ASCII プレビュー提示、ヒステリシス付き、F6 / `CycleForm` / `ToKatakana` / `ToHankakuKana` で日本語復帰・再突入抑止）、`[input.auto_english.app_overrides]`（`app_id` 別モード上書き）、`AutoEnglishStore`（`auto_english.tsv`、`FlushLock` 保護、`secure_input` / `disabled_apps` / `learning.enabled = false` 時は読書き抑止）、および `imserver --install-data` への語彙取得の組み込みまで実装済み
+- 未実装（残タスク）: 日英混在の格子分割（§2 の日英混在切り分け）、例外語リスト（常に日本語/英語にする語）、実機での精度確認のみ

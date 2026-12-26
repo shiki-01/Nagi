@@ -1,19 +1,19 @@
 # 実機確認・外部手続きの残り（一覧）
 
-2026-12-16 時点（H-167・TestFlight ビルド #90・`android-v0.1.7` 基準）。詳細な手順・期待値は参照先を見る。確認したら参照先（と決定番号の節）に結果を書き、ここから消す。
+2026-12-26 時点（H-167・TestFlight ビルド `#92`（1.0.0 (92)）・`android-v0.1.7` 基準）。詳細な手順・期待値は参照先を見る。確認したら参照先（と決定番号の節）に結果を書き、ここから消す。
 旧版（2026-10-27）の iOS レイアウト系 No.1〜25 などは `ios-device-checklist.md` §3・§5 に集約した。
 
-## iOS（TestFlight #90、`llama=true`）
+## iOS（TestFlight `#92`（1.0.0 (92)）、`llama=true`）
 
 参照: `ios-device-checklist.md`
 
 | 項目 | 内容 | 場所 |
 |---|---|---|
 | 5.8 曖昧入力 H-88・H-89 | 濁点系の「もしかして」、誤表示 20 文で 0〜2 件、強さ 3 段階、誤り辞書、個人化、学習全削除、パスワード欄、`retro_review`、体感 | §5.8（5.8.1〜5.8.10） |
-| 5.6 フルアクセス系 | (a) OFF で漢字変換できるか（4.4.1 直結）、(b) アーカイブの `PrivacyInfo.xcprivacy`（要 Mac）、(c) IPA サイズ、(d) 文面に「必須」の断定が無いか | §5.6 |
+| 5.6 フルアクセス系 | (a) OFF で漢字変換できるか（2026-12-16 確認済み）、残り: (b) アーカイブの `PrivacyInfo.xcprivacy`（要 Mac）、(c) IPA サイズ、(d) 文面に「必須」の断定が無いか | §5.6 |
 | 5.5 `sync_budget_ms` | 既定 30ms のままでよいか（体感 or Probe）。未決 | §5.5 |
 | スタイル・レイアウト残り | `look` の反映とテーマ追従、`metrics`/`background`、背景画像 fill/fit/tile、上限超過の拒否文言、4 枚 768KB でメモリ増 12MB 以内 | §3（未チェック 5 行） |
-| #90 新機能 | アプリ内 4 モデルのダウンロードボタンと配布リンク、速打ち音/触覚、`exp.reconvert`、詳細設定、フルアクセス OFF 表示 | H-163〜H-167、W4-A |
+| #92 新機能 | アプリ内 4 モデルのダウンロードボタンと配布リンク、速打ち音/触覚、`exp.reconvert`、詳細設定、フルアクセス OFF 表示 | H-163〜H-167、W4-A |
 | 5.10.2 | `commit_method` の insert/mark 比較は確認済み | §5.10 |
 | 旧 H-58〜H-75 系 | クリップボード履歴、候補バー（💡・展開ボタン・`ExpandToggle`）、`symbol_position`、日付候補（H-72）とタイムゾーン追従、最下段フリック案内 など | `decisions.md` 各節 |
 
@@ -65,13 +65,8 @@ Phase 7（H-164・H-165）: 符号付きコスト辞書（v4）での変換品�
 | iOS: 提出前の修正（§0.1・0.2・0.4・0.5） | コード対応済み。ITMS-91053 メールが来ないことを最終確認 | `ios-release.md` §0 |
 | iOS: `/privacy`・`/support` の公開 | 済み | `ios-release.md` §2.1 |
 | iOS: 外部テスト公開の全手順 | 詳細版を作成 | `ios-external-testflight.md` |
-| iOS: Beta App Review 情報の記入（フィードバック用メール、連絡先 名・電話・メール、プライバシー URL） | **未（App Store Connect。人間が入力）** | §2.2・§2.3（英文メモ） |
-| iOS: 外部グループ作成 → ビルド追加 → Beta App Review 提出 → 公開リンク/招待 | **未** | §2.5 |
+| iOS: Beta App Review 情報の記入（フィードバック用メール、連絡先 名・電話・メール、プライバシー URL） | 承認済み（App Store Connect 記入・審査通過） | §2.2・§2.3（英文メモ） |
+| iOS: 外部グループ作成 → ビルド追加 → Beta App Review 提出 → 公開リンク/招待 | 公開済み（外部グループ「Nagi IME 公開ベータ」、ビルド 1.0.0 (92)、公開リンク `https://testflight.apple.com/join/SteBd7Vz`） | §2.5 |
 | iOS: App Store 提出（年齢区分・カテゴリ・著作権・スクリーンショット） | **未**。未決: CC BY-SA モデルの IPA/ODR 配布の可否、公開リンクか招待制か、人数上限 | §1・§3・§5 |
 | Windows: SignPath Foundation 申請 → 承認後の SignPath 設定 → GitHub Secrets/Variables 登録 → `windows-release.yml` で試験署名 | **未** | `code-signing.md` |
 | Android | 追加の外部手続きなし（keystore・`NAGI_UPDATE_SIGNING_KEY` は登録済み。keystore のバックアップ確認） | `android-release.md` §1 |
-
-## 文書の食い違い（未解決）
-
-- Windows IS_PASSWORD: `windows-verification.md` は未チェック、`real-hardware-checklist.md` §8.5b は定数一致のみ確認済み
-- `keyboard-style-spec.md` §11 の見出しが「H-??」のまま（`decisions.md` H-65〜H-67 との照合が要る）

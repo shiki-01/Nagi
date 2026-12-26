@@ -208,7 +208,7 @@ ed25519の実装（`ed25519-dalek`）はOS依存のCライブラリを使わな�
   - 確認方法: 擬似は `verify.ps1 env memory-warning` / `memory-critical`（閾値そのものの妥当性は実メモリで別途確認）
 - [ ] サーマルの推定（周波数 / 上限の比 85%/60%/40%）。バッテリー節約中や省電力プランで誤って軽いプロファイルに落ちない（節約が有効または不明なら推定しない仕様）
   - 確認方法: 擬似は `verify.ps1 env thermal-serious`（推定の閾値そのものは検証できない）
-- [ ] `set_context`: 入力開始時にキャレット直前のテキストが送られ、次語候補・文脈が効く。取得できないアプリで前回の文脈が維持される。パスワード欄（`InputScope` の `IS_PASSWORD` = 31 が `windows` クレートの定数と一致するか）で周辺テキストを読まず `secure_input: true`、学習・ログが止まる
+- [ ] `set_context`: 入力開始時にキャレット直前のテキストが送られ、次語候補・文脈が効く。取得できないアプリで前回の文脈が維持される。パスワード欄（`InputScope` が `IS_PASSWORD`。定数 31 はコンパイル時に一致を確認済み）で周辺テキストを読まず `secure_input: true`、学習・ログが止まる
   - 確認方法: `verify.ps1 password`（ブラウザ（Edge / Chrome）のパスワード欄。`tsf.log` の `[ctx] secure_input=true app=msedge.exe` が出て、メモ帳の通常欄では出ない）。WinForms 等の標準 EDIT の ES_PASSWORD は Windows が IME を無効にするため判定できないのが正常（H-94）
 - [ ] 表示属性: 通常 = 細い実線、注目文節・選択 = 太い実線、確定済み = 点線、スタイル変換 = 破線、保留ローマ字 = 点線。ホストアプリが属性を無視する場合の見え方（MS-IME 風に未変換 = 点線へ変える要否）
 - [ ] 通知の文言（エンジン停止・minimal 移行・復元失敗・update_available）と 30 秒間引き、モード表示（あ / A）

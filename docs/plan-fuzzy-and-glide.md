@@ -10,7 +10,7 @@
 - クレート `nagi-fuzzy`。隣接キー表による置換・脱落・挿入・転置、濁点・小書きの付け忘れ。辞書 trie の枝刈り探索。
 - M2: 打鍵列（`Stroke`）を保持。`set_layout_geometry` のキー矩形とタッチ位置（相対座標）から、ガウス尤度で置換コストを算出。
 - 出力は「もしかして」候補（`CandidateSource::Fuzzy`）のみ。読みは自動置換しない。
-- 未実装: M3（LLM 再採点）。評価は実機の体感のみで、数値の評価基盤がない。
+- 現状: F0（`nagi-fuzzy-eval`）と F1（`input.fuzzy.rescore`）は H-81・H-88・H-89 で実装・計測済み（精度悪化のため既定 OFF）。
 
 ### 1.2 他 IME の仕組みとの差
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | タッチモデル | Gboard はキー中心からのガウス（Goodman 2002 が原典）。キー別のオフセットを個人化する研究あり | ガウス尤度は実装済み。個人化はなし |
 | 辞書側の規則補正 | Mozc `KeyCorrector`（「んん」「っっ」等のかな列書き換え、+3000 のペナルティ、位置対応を保持）。azooKey `TypoCorrection`（混同表と DFS、重み 3.5、最大 3 個） | 濁点・小書きは対応。かな列の規則補正は未整理 |
-| LM を使った補正 | azooKey `ZenzaiTypoCandidateGenerator`: 置換・脱落・転置のチャネルコスト（α=2.0, β=3.0, γ=2.0）と zenz の対数確率を合算し `score = lmScore − channelCost`。ビーム幅 32、最終 5 件。入力そのままを必ず基準候補に入れる | 未実装（M3） |
+| LM を使った補正 | azooKey `ZenzaiTypoCandidateGenerator`: 置換・脱落・転置のチャネルコスト（α=2.0, β=3.0, γ=2.0）と zenz の対数確率を合算し `score = lmScore − channelCost`。ビーム幅 32、最終 5 件。入力そのままを必ず基準候補に入れる | H-81 / H-88 / H-89 で実装・計測済み（`input.fuzzy.rescore`、精度悪化のため既定 OFF） |
 | 文脈 | 上記 LM が左文脈を使う | `set_context` で左文脈 20 文字は取得済み。補正には未使用 |
 | 学習済みタイピングモデル | Mozc `typing_model_qwerty_mobile-hiragana.tsv` / `typing_model_12keys-hiragana.tsv`（キー列 → コストの表）。用途は未確認 | 未調査 |
 
@@ -58,7 +58,7 @@
 | 項目 | 状況 |
 | --- | --- |
 | F0 評価基盤 | 実装済み。`nagi-fuzzy-eval`（キー置換・脱落・挿入・転置・タッチのガウス・フリック方向の誤り、シード固定）。`--rescore` で再採点と自動採用を測る |
-| F1 再採点 | 実装済み（`input.fuzzy.rescore`、既定 false）。**計測では 1 位の正解率が下がった**（約 37% → 約 31%）。レイテンシも同期予算に収まらない。azooKey の入力書式は未確認のまま、既存の zenz 呼び出しの書式で `score` を使った |
+| F1 再採点 | 実装・計測済み（H-81 / H-88 / H-89、`input.fuzzy.rescore`、既定 false）。**計測では精度悪化のため既定 OFF**（H-81 で約 37% → 約 31% へ低下、H-89 でも式を見直したが有効化せず）。レイテンシも同期予算に収まらない。azooKey の入力書式は未確認のまま、既存の zenz 呼び出しの書式で `score` を使った |
 | F2 自動採用 | 実装済み（`input.fuzzy.auto_apply` / `auto_apply_margin`、既定 false）。採用が正解だった率は閾値によらず約 6 割。有効にする根拠なし |
 | F3 / F4 | 未着手 |
 
@@ -124,7 +124,7 @@ F0 → F1（F0 で効果を確認）→ F2 → 必要に応じて F3 / F4。
 | G0 | 合成軌跡ジェネレータとベンチ（`nagi-eval` 拡張）、読み → ローマ字経路の変換仕様 |
 | G1 | `nagi-glide`（CLI で評価）。辞書索引の設計とサイズ測定 |
 | G2 | プロトコル・FFI・JNI、候補への接続 |
-| G3 | Android UI（軌跡描画・ジェスチャ競合）。実機確認 |
+| G3 | Android UI（軌跡描画・ジェスチャ競合）。H-160 で実装済み（実機確認待ち） |
 | G4 | iOS UI。実機確認 |
 | G5 | LLM 再採点、連続語、学習への反映 |
 
@@ -137,8 +137,8 @@ F0 → F1（F0 で効果を確認）→ F2 → 必要に応じて F3 / F4。
 | G0 | 実装済み。合成軌跡ジェネレータ（`nagi_glide::synth`、シード固定）、読み → ローマ字経路の仕様（`nagi_glide::spell`）、ベンチ `nagi-glide-eval`（top1 / top5 / top10・1 ストロークの認識時間・索引サイズ・常駐メモリ） |
 | G1 | 実装済み。`core/glide`（`nagi-glide`）、索引 39.17 MB（`cargo xtask build-glide-index`、mmap）。語頻度に比例した読みで normal の top1 78%・top5 98%、認識 p95 約 12ms（合成軌跡・Xeon 2.1GHz） |
 | G2 | 実装済み。`glide_input`・`CandidateSource::Glide`・`Engine::glide_input`・設定 `input.glide`（既定 false）・JSON-RPC 統合テスト。FFI / JNI は変更不要 |
-| G3 | 未着手（Android の UI。実機確認） |
-| G4 | **実装済み・実機未確認・CI（Swift）未確認**（iOS の UI。2026-11-03、`docs/decisions.md` H-83）。QWERTY のかなでの軌跡収集・なぞり判定・軌跡の描画・`glide_input` の送信・候補の「なぞり」表示・触覚。**索引 `nagi-glide.bin` の iOS への配布は未実装** |
+| G3 | **実装済み（H-160）・実機確認待ち**（Android の UI。`GlideTracker.kt`・`GlideTrailView.kt`・`set_layout_geometry`・`input.glide` 設定露出） |
+| G4 | **実装済み（CI 通過・グライド実機確認待ち）**（iOS の UI。2026-11-03、`docs/decisions.md` H-83）。QWERTY のかなでの軌跡収集・なぞり判定・軌跡の描画・`glide_input` の送信・候補の「なぞり」表示・触覚。索引 `nagi-glide.bin` の iOS 配布（ホスト側 `GlideIndexBuilder` による生成＋拡張側ファイル確認）も H-84 で実装済み |
 | G5 | 未着手 |
 
 実機の軌跡による精度は未確認（合成は楽観的）。

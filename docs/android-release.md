@@ -101,7 +101,7 @@ cd core && cargo xtask gen-update-key   # 秘密鍵と公開鍵を標準出力�
 - `version` は `x.y.z` 形式で、アプリが記録している版より新しいときだけ更新対象になる（同梱品は 0.0.0 扱い）
 - 適用は `.partial` に取得 → SHA-256 照合 → ed25519 検証 → rename。失敗時は旧データのまま。成功後はエンジンを再起動する
 - 署名の作り方: 配布するファイルに対し、APK と同じく `cargo xtask sign-update --file <ファイル> --version <v> --download-url <url> --out <tmp.json>`
-  を実行し、出力された `sha256` / `signature` を `data_assets` の要素に転記する（`data_assets` の自動生成は未実装）
+  を実行し、出力された `sha256` / `signature` を `data_assets` の要素に転記する（リリースビルドでの `data_assets` 自動生成は H-160 で実装済み: `.github/workflows/android-apk.yml` + `frontend-android/scripts/add-data-assets.sh`）
 
 ## 4. アプリ側の挙動（要点）
 

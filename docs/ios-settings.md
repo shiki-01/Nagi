@@ -100,11 +100,11 @@
 | `predict.next_word` | 確定直後の次語予測（学習した直前の語から） | bool | false | D | core:predict.next_word | 既存(GUI) | LLM は回さず、学習した「直前の確定語 → 次の確定語」のバイグラム（`learning-next.tsv`）の上位を返す軽量版。学習が有効なときだけ記録・表示する。LLM 版は将来 `ConversionBackend::predict_next` の裏に追加 |
 | `predict.next_word_count` | 次語予測の候補数 | int 1–10 | 5 | D | core:predict.next_word_count | 既存(GUI) | 確定直後の候補バーに出す最大数 |
 | `ranking.source_order` | 候補の出所の優先順 | 配列（`learned` / `user_dict` / `llm` / `system_dict` / `kana` / `rewriter` の並べ替え） | デスクトップと同じ | D | core:ranking.source_order | 既存(toml) | 並べ替え UI が必要。記述子の型に「順序つき配列」が無いので追加が要る |
-| `convert.half_width_alnum` | 数字・英字を半角で確定 | choice: `half` / `full` / `follow_input` | `follow_input` | D | core:convert.half_width_alnum | 実装済み(core) | 全角/半角の相互変換（backlog 3 章）の基本設定 |
-| `convert.date_time` | 日付・時刻の候補（「きょう」「いま」） | bool | true | D | core:convert.date_time | 実装済み(core)・実機未確認（H-72） | Rewriter の機能（`DateTimeRewriter`）。「きょう」「あした」「いま」「ことし」「こんげつ」「ようび」などの読みに日付・時刻・年・月・曜日の表記を出し、8 桁数字 → 日付（`DigitsToDate`）も同じ設定で外れる。辞書の候補の後ろ。選んで確定しても学習しない |
-| `convert.time_zone` | 日付・時刻の候補のタイムゾーン | text: `auto` / `UTC` / `+09:00` 形式（-14:00〜+14:00） | `auto` | D | core:convert.time_zone | 実装済み(core)・実機未確認（H-72） | `auto` は端末の値（`set_environment` の `utc_offset_minutes`。未受信なら +09:00）。固定すると端末の設定より優先。不正値は行番号付きのエラー |
-| `convert.calculator` | 電卓候補（「1+2=」） | bool | true | D | core:convert.calculator | 新規(core) | |
-| `convert.symbol_position` | 入力中の候補に出す記号の位置 | choice: `first`（先頭）/ `after_best`（最良の変換の直後）/ `last`（末尾）/ `off`（出さない） | `after_best` | D | core:convert.symbol_position | 実装済み(core)・実機未確認（H-63） | 入力中の候補（候補バー）の記号（`かっこ` → `「」` など。H-60）の位置。`みぎ` `うえ` のように普通の語でもある読みで記号が 2 番目に出るのを避けるため。Space の候補窓の Rewriter には効かない。設定画面はコアの記述子から自動で出る |
+| `convert.half_width_alnum` | 数字・英字を半角で確定 | choice: `half` / `full` / `follow_input` | `follow_input` | D | core:convert.half_width_alnum | 既存(GUI) | 全角/半角の相互変換（backlog 3 章）の基本設定 |
+| `convert.date_time` | 日付・時刻の候補（「きょう」「いま」） | bool | true | D | core:convert.date_time | 既存(GUI)・実機未確認（H-72） | Rewriter の機能（`DateTimeRewriter`）。「きょう」「あした」「いま」「ことし」「こんげつ」「ようび」などの読みに日付・時刻・年・月・曜日の表記を出し、8 桁数字 → 日付（`DigitsToDate`）も同じ設定で外れる。辞書の候補の後ろ。選んで確定しても学習しない |
+| `convert.time_zone` | 日付・時刻の候補のタイムゾーン | text: `auto` / `UTC` / `+09:00` 形式（-14:00〜+14:00） | `auto` | D | core:convert.time_zone | 既存(GUI)・実機未確認（H-72） | `auto` は端末の値（`set_environment` の `utc_offset_minutes`。未受信なら +09:00）。固定すると端末の設定より優先。不正値は行番号付きのエラー |
+| `convert.calculator` | 電卓候補（「1+2=」） | bool | true | D | core:convert.calculator | 既存(GUI) | |
+| `convert.symbol_position` | 入力中の候補に出す記号の位置 | choice: `first`（先頭）/ `after_best`（最良の変換の直後）/ `last`（末尾）/ `off`（出さない） | `after_best` | D | core:convert.symbol_position | 既存(GUI)・実機未確認（H-63） | 入力中の候補（候補バー）の記号（`かっこ` → `「」` など。H-60）の位置。`みぎ` `うえ` のように普通の語でもある読みで記号が 2 番目に出るのを避けるため。Space の候補窓の Rewriter には効かない。設定画面はコアの記述子から自動で出る |
 | `rewriter.emoji` | 読みからの絵文字候補（「わらう」→😄） | bool | true | D | core:rewriter.emoji | 実装済み(core) | Rewriter の機能。表は `config/emoji.tsv`（自作・バイナリ同梱）。候補の末尾側（出所 `rewriter`）。ユーザー辞書・変換結果が先。入力中の候補は先頭文節の読みが表に完全一致するときだけ |
 | `rewriter.kaomoji` | 読みからの顔文字候補（「えがお」→(^_^)） | bool | true | D | core:rewriter.kaomoji | 実装済み(core) | 同上。旧 ID `convert.emoji_candidates` を 2 項目に分けた |
 | `convert.emoji_skin_tone` | 絵文字の肌色 | choice: `none` / `1`–`5` | `none` | D | kbd | 新規(iOS) | 絵文字キーボードと候補に適用 |
@@ -116,7 +116,7 @@
 | `learning.enabled` | 学習する | bool | true | S | core:learning.enabled | 既存(GUI) | OFF にしても既存の学習データは残る（削除は別操作） |
 | `learning.max_entries` | 学習データの最大件数 | int 100–1,000,000 | iOS: 10000（暫定） | D | core:learning.max_entries | 既存(GUI) | ファイルサイズ・読み込みメモリに直結。iOS では上限を低めに検討 |
 | `learning.strength` | 学習の強さ（確定を順位へ反映する度合い） | float 0.0–2.0 | `1.0` | D | core:learning.strength | 既存(GUI) | コアの記述子（`core/config/src/settings.rs`）に掲載済み。範囲外は検証で拒否される。weak / normal / strong の 3 段階案は取り下げた |
-| `learning.forget_days` | 未使用の学習を忘れるまでの日数 | int 0–3650（0 = 忘れない） | 0 | D | core:learning.forget_days | 新規(core) | 忘却速度（backlog 3 章） |
+| `learning.forget_days` | 未使用の学習を忘れるまでの日数 | int 0–3650（0 = 忘れない） | 0 | D | core:learning.forget_days | 既存(GUI) | 忘却速度（backlog 3 章） |
 | `learning.disabled_apps` | 学習を無効にするアプリ | 文字列配列（bundle id） | パスワードマネージャの標準リスト | - | core:learning.disabled_apps | 既存(toml) | **iOS ではキーボード拡張からホストアプリの bundle id を取れない**ため機能しない。代わりにキーのタイプ（下記 `privacy.secure_field_off`）で判定する |
 | `learning.delete_candidate` | 候補の長押しで学習から削除 | bool | true | D | kbd+core | 新規(iOS) | コアの `DeleteLearning` アクション相当を候補バーから呼ぶ |
 | `learning.clear` | 学習データの全削除 | 操作（確認ダイアログ付き） | - | S | app→core | 既存(iOS) | コアの `clear_learning` を呼ぶ。拡張が動いていない場合はホストアプリが `learning.tsv` を直接削除する経路が必要 |
@@ -132,7 +132,7 @@
 | `userdict.export` | 書き出し（Mozc TSV） | 操作 | - | D | app | 既存(core) | |
 | `userdict.register_from_selection` | 選択テキストから登録（共有シート / ショートカット） | 操作 | - | D | app | 新規(iOS) | 共有拡張またはショートカットアプリ連携。段階 3 以降 |
 | `snippet.enabled` | スニペット（短い読みで定型文） | bool | true | D | core:snippet.enabled | 既存(GUI) | 候補の出所は `user_dict` の一種として扱う |
-| `snippet.entries` | スニペットの登録・編集 | 操作（読み・本文・改行可） | - | D | app→core | 新規(core) | 本文は 256 文字以内（レイアウト仕様の `shortcut` と同じ上限を暫定採用） |
+| `snippet.entries` | スニペットの登録・編集 | 操作（読み・本文・改行可） | - | D | app→core | 既存(core・iOS UI) | ユーザー辞書 UI（`UserDictionaryView.swift`）で品詞「スニペット」として登録・編集可能。本文は 256 文字以内（`NagiMozcTSV.maxSnippetChars`） |
 | `userdict.max_entries` | 登録の上限 | int 100–100000 | 10000 | - | core:userdict.max_entries | 実装済み(core) | 読み込みメモリの保護 |
 
 ### 2.5 キーボード（`keyboard` / `candbar` / `ios`）
@@ -320,7 +320,7 @@
    - `ios-settings.json` の読み書きと Darwin 通知による反映
 2. **シンプルモード（モード列 S）**: 入力方式・トグル入力・フリック感度・句読点・ライブ変換・LLM の使用・プロファイル・予測・学習の有効/全削除・レイアウト割当・高さ・片手・触覚・テーマ・辞書/モデルの取得・フルアクセスの案内・診断の状態表示。実機（TestFlight）で確認
 3. **詳細モード（キーボード UI 側）**: フリック・タッチの細部、キー外観、候補バーの細部、アクセシビリティ、診断ログ
-4. **詳細モード（コア側の新規項目）**: `input.dakuten_cycle` `learning.strength` `learning.forget_days` `predict.next_word` `convert.*` `userdict.enabled` `snippet.*`。デスクトップ共通の項目として `config/default.toml` と記述子に追加し、macOS の設定画面にも出す
+4. **詳細モード（コア側の新規項目 — 実装済み）**: `input.dakuten_cycle` `learning.strength` `learning.forget_days` `predict.next_word` `convert.*` `userdict.enabled` `snippet.*` は、すでにコアの記述子（`core/config/src/settings.rs`）と iOS 設定 UI（`SettingsView.swift`・`UserDictionaryView.swift`）の両方に実装済み（`predict.next_word_count`・`predict.next_word_llm`・`convert.loanword.enabled` も含む）。デスクトップ共通の項目として `config/default.toml` と記述子にも追加済み。
 5. **データ管理**: ユーザー辞書・スニペットの編集、バックアップ/復元、使用統計、使用容量
 6. **レイアウト連携**: `keyboard.custom_layouts`（`ios-keyboard-layout.md` の段階 4 と同時）
 7. **実験的機能**: 実機で可否を確認したものから `exp.*` に追加し、安定したら昇格
