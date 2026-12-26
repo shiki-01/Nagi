@@ -507,17 +507,20 @@
         if (!ok) return;
         ui.api("/api/clear_learning").then(function () {
           ui.toast("学習データを削除しました", false);
-          return loadStats();
+          // 学習語の一覧が開いていれば、古い語が残らないよう読み直す
+          return Promise.all([loadStats(), refs.lwBody.hidden ? null : loadLearned(false)]);
         }, function (e) { ui.toast(e.message, true); });
       });
     }
 
     // ---- 学習済みの語（覗き見への配慮で、利用者が開いたときだけ読み込む） ----
     var LEARNED_PAGE = 50;
+    var lwTimer = null;
     function loadLearned(append) {
       var offset = append ? state.learned.length : 0;
       var query = refs.lwQuery.value.trim();
       return ui.api("/api/learning/list", { query: query, offset: offset, limit: LEARNED_PAGE }).then(function (r) {
+        if (refs.lwBody.hidden) return; // 閉じた後に届いた結果は捨てる（語を画面・メモリに戻さない）
         if (query !== refs.lwQuery.value.trim()) return; // 古い検索結果は捨てる
         state.learned = append ? state.learned.concat(r.items) : r.items;
         state.learnedTotal = r.total;
@@ -556,7 +559,10 @@
       refs.lwToggle.textContent = open ? "一覧を隠す" : "一覧を表示";
       refs.lwToggle.setAttribute("aria-expanded", open ? "true" : "false");
       if (open) { loadLearned(false); refs.lwQuery.focus(); }
-      else { state.learned = []; refs.lwList.textContent = ""; } // 隠したら画面からも消す
+      else {
+        clearTimeout(lwTimer); // 閉じる前の検索入力による読み込みを止める
+        state.learned = []; refs.lwList.textContent = ""; // 隠したら画面からも消す
+      }
     }
 
     // ---- 抑制語 ----
@@ -636,7 +642,6 @@
 
     refs.lwQuery = textInput(ui, "ud-lw-query", "", "読み・表記で検索");
     refs.lwQuery.type = "search";
-    var lwTimer = null;
     refs.lwQuery.addEventListener("input", function () {
       clearTimeout(lwTimer);
       lwTimer = setTimeout(function () { loadLearned(false); }, 250);

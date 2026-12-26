@@ -561,3 +561,36 @@ fn enter_commit_notifies_observer_for_glide_words_with_secure_flag() {
         ]
     );
 }
+
+#[test]
+fn glide_cancels_a_running_style_action() {
+    use nagi_engine::KeyMap;
+    let bindings = vec![(
+        nagi_engine::KeyContext::Composing,
+        "Ctrl+t".to_string(),
+        "StyleAction(formalize)".to_string(),
+    )];
+    let (keymap, warnings) = KeyMap::with_preset("standard", &bindings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let config = EngineConfig {
+        glide_input: true,
+        keymap,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(Arc::new(backend()), config);
+    e.set_layout_geometry(&geometry("qwerty-1"));
+    e.insert_reading("s", &ReadingInput::Text("あ".into()));
+    e.process_key("s", &parse_key("Ctrl+t").unwrap());
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::StyleAction);
+    let req = e.take_style_request().expect("要求が積まれる");
+    let r = e.glide_input(&stroke(None));
+    assert!(r.consumed);
+    // 遅れて届いたスタイル変換の結果で、なぞり入力が上書きされない
+    assert!(
+        e.apply_style_result("s", req.revision, Ok("本日".into()))
+            .is_none()
+    );
+    let snap = e.snapshot("s").unwrap();
+    assert_eq!(snap.state, StateKind::Composing);
+    assert_eq!(snap.preedit.text, "かんじ");
+}

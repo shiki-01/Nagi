@@ -669,3 +669,34 @@ fn new_touch_actions_serialize_as_expected() {
         serde_json::json!({"type": "style_action", "content": "polite"})
     );
 }
+
+fn insert_in_mode(mode: InputMode, input: ReadingInput) -> (Engine, ProcessKeyResult) {
+    let mut e = engine();
+    e.perform_action("s", &TouchAction::SetMode(mode));
+    let r = e.insert_reading("s", &input);
+    (e, r)
+}
+
+#[test]
+fn insert_reading_in_zenkaku_alnum_commits_fullwidth() {
+    let (e, r) = insert_in_mode(InputMode::ZenkakuAlnum, ReadingInput::Text("ab1".into()));
+    assert!(r.consumed);
+    assert_eq!(r.commit.as_deref(), Some("ａｂ１"));
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::Direct);
+}
+
+#[test]
+fn insert_reading_in_passthrough_modes_commits_as_is() {
+    for mode in [InputMode::HankakuAlnum, InputMode::Alphanumeric] {
+        let (e, r) = insert_in_mode(mode, ReadingInput::Text("ab1".into()));
+        assert!(r.consumed, "{mode:?}");
+        assert_eq!(r.commit.as_deref(), Some("ab1"), "{mode:?}");
+        assert_eq!(e.snapshot("s").unwrap().state, StateKind::Direct);
+    }
+}
+
+#[test]
+fn insert_reading_variant_in_alnum_mode_is_not_consumed() {
+    let (_, r) = insert_in_mode(InputMode::HankakuAlnum, ReadingInput::Variant);
+    assert!(!r.consumed);
+}

@@ -253,6 +253,27 @@ impl Learner {
             .collect()
     }
 
+    /// 読みごとの最良の表記のスコア（文脈なしの [`Learner::lookup_exact`] の先頭と同じ値）を 1 回の走査で求める。
+    /// 候補ごとに行を全走査しないための、順位付けの事前確率用スナップショット
+    pub fn best_scores_by_reading(&self, now: u64) -> HashMap<String, f64> {
+        let mut agg: HashMap<(&str, &str), (u32, u64)> = HashMap::new();
+        for ((r, s, _), row) in &self.rows {
+            let e = agg.entry((r.as_str(), s.as_str())).or_insert((0, 0));
+            e.0 = e.0.saturating_add(row.count);
+            e.1 = e.1.max(row.last_used);
+        }
+        let mut best: HashMap<String, f64> = HashMap::new();
+        for ((r, _), (count, last_used)) in agg {
+            let score = calculate_score(count, last_used, now, self.config.half_life_days)
+                * self.config.strength;
+            let e = best.entry(r.to_string()).or_insert(score);
+            if score > *e {
+                *e = score;
+            }
+        }
+        best
+    }
+
     /// reading 完全一致の候補を取得。(reading, surface) ごとに集約し、スコア計算。
     pub fn lookup_exact(&self, reading: &str, context_hash: u64, now: u64) -> Vec<Scored> {
         let mut candidates: HashMap<(String, String), (u32, u64, f64)> = HashMap::new();

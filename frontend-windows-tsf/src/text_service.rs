@@ -2075,12 +2075,21 @@ impl ITfFunctionProvider_Impl for TextService_Impl {
     }
 
     fn GetFunction(&self, rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
-        let core = self
-            .core
-            .try_borrow()
-            .ok()
-            .and_then(|c| c.as_ref().map(Rc::downgrade));
-        crate::reconversion::function_for(core.as_ref(), rguid, riid)
+        guarded(
+            || Err(E_FAIL.into()),
+            || {
+                // 設定画面（`ITfFnConfigure`）は `core`（`!Sync` な `RefCell`）に触れずに返す
+                if !riid.is_null() && unsafe { *riid } == ITfFnConfigure::IID {
+                    return crate::reconversion::function_for(None, rguid, riid);
+                }
+                let core = self
+                    .core
+                    .try_borrow()
+                    .ok()
+                    .and_then(|c| c.as_ref().map(Rc::downgrade));
+                crate::reconversion::function_for(core.as_ref(), rguid, riid)
+            },
+        )
     }
 }
 

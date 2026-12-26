@@ -30,8 +30,23 @@ final class LearningModel: ObservableObject {
         }
     }
 
+    /// 一覧を開いている間だけ true（閉じた後に届いた応答で語を再格納しないための印）
+    private var learnedOpen = false
+    /// 一覧の読み込みの世代。読み込み・検索語の変更・一覧を閉じるたびに進め、古い応答を捨てる
+    private var learnedGeneration = 0
+    private var queryTask: Task<Void, Never>?
+
+    func openLearnedWords() {
+        learnedOpen = true
+        loadLearnedWords()
+    }
+
     /// 学習済みの語の一覧を読み込む（`append` なら続きを足す）
     func loadLearnedWords(append: Bool = false) {
+        guard learnedOpen else { return }
+        queryTask?.cancel()
+        learnedGeneration += 1
+        let generation = learnedGeneration
         let query = state.learnedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let offset = append ? UInt32(state.learnedWords.count) : 0
         Task { @MainActor [weak self] in
@@ -39,16 +54,34 @@ final class LearningModel: ObservableObject {
             do {
                 let r = try await self.supervisor.listLearnedWords(
                     query: query.isEmpty ? nil : query, offset: offset, limit: self.learnedPageSize)
-                // 検索語が変わっていたら古い結果は捨てる
-                guard query == self.state.learnedQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                // 閉じた・検索語が変わった・別の読み込みが始まった後の古い結果は捨てる
+                guard self.learnedOpen, generation == self.learnedGeneration else { return }
                 self.state.apply(learned: r, append: append)
             } catch {
+                guard generation == self.learnedGeneration else { return }
                 self.message = StatusMessages.operationFailure("学習済みの語を読み込む", error)
             }
         }
     }
 
+    /// 検索欄のテキストが変わった: 旧結果を即座に消し（旧結果に別の検索語の続きを連結しない）、
+    /// 入力が落ち着いたら先頭ページを読み直す
+    func learnedQueryChanged() {
+        guard learnedOpen else { return }
+        queryTask?.cancel()
+        learnedGeneration += 1
+        state.clearLearnedWords()
+        queryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            self?.loadLearnedWords()
+        }
+    }
+
     func closeLearnedWords() {
+        learnedOpen = false
+        queryTask?.cancel()
+        learnedGeneration += 1
         state.clearLearnedWords()
     }
 
@@ -72,6 +105,11 @@ final class LearningModel: ObservableObject {
             do {
                 try await self.supervisor.clearLearning()
                 self.message = "学習データを削除しました"
+                // 学習語の一覧が開いていれば、古い語が残らないよう読み直す
+                if self.learnedOpen {
+                    self.state.clearLearnedWords()
+                    self.loadLearnedWords()
+                }
                 await self.reload()
             } catch {
                 self.message = StatusMessages.operationFailure("削除", error)
@@ -158,8 +196,9 @@ struct LearningSettingsView: View {
                 .padding(.top, 4)
             }
             .onChange(of: showLearned) { open in
-                if open { model.loadLearnedWords() } else { model.closeLearnedWords() }
+                if open { model.openLearnedWords() } else { model.closeLearnedWords() }
             }
+            .onChange(of: model.state.learnedQuery) { _ in model.learnedQueryChanged() }
             if let message = model.message {
                 Text(message).font(.caption).foregroundColor(.orange).textSelection(.enabled)
             }

@@ -43,6 +43,20 @@ pub(crate) fn show() -> Result<()> {
 #[implement(ITfFnConfigure)]
 pub(crate) struct ConfigureFunction;
 
+impl ConfigureFunction {
+    /// 生成中は DLL を生かしておく（`TextService` が先に解放されても、OS が持つ間にアンロードされない）
+    pub(crate) fn new() -> Self {
+        crate::dll::add_object();
+        Self
+    }
+}
+
+impl Drop for ConfigureFunction {
+    fn drop(&mut self) {
+        crate::dll::release_object();
+    }
+}
+
 impl ITfFunction_Impl for ConfigureFunction_Impl {
     fn GetDisplayName(&self) -> Result<BSTR> {
         Ok(display_name())

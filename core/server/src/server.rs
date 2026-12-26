@@ -628,6 +628,7 @@ impl Server {
         };
         let dir = self.reload.user_dict_dir.clone();
         if req.method == names::GET_LEARNING_STATS {
+            self.runtime.sync_learning_from_disk();
             let status = self.runtime.status();
             let suppressed = self
                 .reload
@@ -644,6 +645,7 @@ impl Server {
         }
         if req.method == names::LIST_LEARNED_WORDS {
             let p: nagi_protocol::userdict::ListLearnedWordsParams = params_or_default(req)?;
+            self.runtime.sync_learning_from_disk();
             return to_value(tools::list_learned(&self.runtime.learn_rows(), &p));
         }
         if req.method == names::FORGET_LEARNED_WORD {
@@ -1018,6 +1020,7 @@ impl Server {
             method::FOCUS_IN => {
                 self.require_initialized()?;
                 let p: SessionParams = params(req)?;
+                self.runtime.sync_learning_from_disk();
                 to_value(self.engine_lock().focus_in(&p.session_id))
             }
             method::FOCUS_OUT => {

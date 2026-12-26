@@ -1672,14 +1672,17 @@ impl ConversionBackend for Pipeline {
     ) -> Vec<nagi_engine::GlideReading> {
         match &self.dict {
             Some(dict) => {
-                // 学習済みの読みの事前確率加点。`learn_lookup` は secure input・学習停止アプリでは空を返すので、
-                // その状況では加点しない
+                // 学習済みの読みの事前確率加点。学習を止める状況（secure input・停止アプリ）では加点しない。
+                // 候補ごとにロックして全行を走査しないよう、認識の前に 1 回だけスナップショットを作る
+                let scores = if self.learning_in_scope() {
+                    self.runtime.learn_best_scores()
+                } else {
+                    Default::default()
+                };
                 let boost = |reading: &str| {
-                    self.learn_lookup(reading, context_hash(""))
-                        .first()
-                        .map_or(0.0, |(_, score)| {
-                            (*score as f32).max(0.0) * GLIDE_LEARN_WEIGHT
-                        })
+                    scores
+                        .get(reading)
+                        .map_or(0.0, |s| (*s as f32).max(0.0) * GLIDE_LEARN_WEIGHT)
                 };
                 self.glide.readings(dict, points, geometry, limit, &boost)
             }

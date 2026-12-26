@@ -1049,6 +1049,9 @@ impl Engine {
     pub fn glide_input(&mut self, params: &GlideInputParams) -> ProcessKeyResult {
         let mut sess = self.take_session(&params.session_id);
         sess.origins.clear();
+        // 進行中のスタイル変換の結果が、なぞり入力の後に遅れて届いて入力を上書きしないようにする
+        Self::cancel_style_run(&mut sess);
+        sess.last_commit = None;
         sess.auto_space = false;
         let mut commit = String::new();
         let consumed = self.apply_glide(&mut sess, params, &mut commit);
@@ -1226,7 +1229,6 @@ impl Engine {
     fn append_glide_to_converting(&self, sess: &mut Session, top: &str) {
         sess.last_commit = None;
         sess.touch_toggle = None;
-        sess.raw_map = RawMap::default();
         let auto_mode = self.converting_auto_english(sess);
         let left_context = sess.left_context.clone();
         let State::Converting(conv) = &mut sess.state else {
@@ -1314,6 +1316,10 @@ impl Engine {
         else {
             return readings;
         };
+        // 採点がすべて非有限（NaN/Inf）なら信頼できないので、認識順のまま
+        if ctx.iter().all(|c| !c.is_finite()) {
+            return readings;
+        }
         let clean = |x: f32| if x.is_finite() { x.max(FLOOR) } else { FLOOR };
         let mut order: Vec<(usize, f32)> = found
             .iter()
@@ -1523,6 +1529,28 @@ impl Engine {
         flick: Option<FlickDetail>,
         commit: &mut String,
     ) -> bool {
+        // かな入力でないモード（英数・全角英数・半角英数）では、読みを組み立てず、文字をそのまま確定する
+        // （入力した文字を失わない。既存の未確定があれば先に確定する）
+        if !sess.mode.is_kana() {
+            sess.touch_toggle = None;
+            let text = match input {
+                ReadingInput::Text(text) => text.clone(),
+                ReadingInput::Key12 { key, gesture } => {
+                    touch::key_chars(*key)[touch::gesture_index(*gesture)].to_string()
+                }
+                ReadingInput::Variant => return false,
+            };
+            if text.is_empty() {
+                return false;
+            }
+            self.commit_all(sess, commit);
+            if sess.mode == InputMode::ZenkakuAlnum {
+                commit.push_str(&nagi_rewriter::to_fullwidth_alnum(&text));
+            } else {
+                commit.push_str(&text);
+            }
+            return true;
+        }
         match input {
             ReadingInput::Text(text) => {
                 sess.touch_toggle = None;

@@ -290,6 +290,10 @@ pub struct Runtime {
     /// 次語予測のバイグラム（`learning-next.tsv`。`learn_path` と同じディレクトリ）
     next_learner: Mutex<NextWordLearner>,
     next_path: Option<PathBuf>,
+    /// `learning.tsv` / `learning-next.tsv` を最後に読んだ・書いた時点のファイルの状態
+    /// （他プロセスの更新の検出用。`None` はファイルが無い）
+    learn_disk: Mutex<DiskMeta>,
+    next_disk: Mutex<DiskMeta>,
     last_flush: Mutex<Instant>,
     /// 読み込んだユーザー辞書そのもの（件数の表示と、設定変更時の作り直しに使う）
     overlay_raw: RwLock<Arc<Overlay>>,
@@ -388,6 +392,8 @@ impl Runtime {
             },
             None => NextWordLearner::new(learner.config().clone()),
         };
+        let learn_path_meta = learn_path.as_deref().and_then(disk_meta);
+        let next_path_meta = next_path.as_deref().and_then(disk_meta);
         let runtime = Arc::new(Runtime {
             started: Instant::now(),
             system,
@@ -399,6 +405,8 @@ impl Runtime {
             learner: Mutex::new(learner),
             learn_path,
             next_learner: Mutex::new(next_learner),
+            learn_disk: Mutex::new(learn_path_meta),
+            next_disk: Mutex::new(next_path_meta),
             next_path,
             last_flush: Mutex::new(Instant::now()),
             overlay_raw: RwLock::new(Arc::new(Overlay::default())),
@@ -1104,6 +1112,18 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    /// 読みごとの最良の学習スコアのスナップショット（1 回のロックで作る）。学習が無効なら空
+    pub fn learn_best_scores(&self) -> std::collections::HashMap<String, f64> {
+        let enabled = self.tunables.read().is_ok_and(|t| t.learning_enabled);
+        if !enabled {
+            return std::collections::HashMap::new();
+        }
+        self.learner
+            .lock()
+            .map(|l| l.best_scores_by_reading(Self::unix_now()))
+            .unwrap_or_default()
+    }
+
     /// 学習済みの候補（スコア降順の (表記, スコア)）。学習が無効なら空
     pub fn learn_lookup(&self, reading: &str, context_hash: u64) -> Vec<(String, f64)> {
         let enabled = self.tunables.read().is_ok_and(|t| t.learning_enabled);
@@ -1588,6 +1608,43 @@ impl Runtime {
         self.learn_path.is_none() || !dirty
     }
 
+    fn record_disk_meta(&self, slot: &Mutex<DiskMeta>, path: &std::path::Path) {
+        if let Ok(mut m) = slot.lock() {
+            *m = disk_meta(path);
+        }
+    }
+
+    /// 他のプロセス（別のフロント・設定画面）が `learning.tsv` / `learning-next.tsv` を更新していたら
+    /// メモリへ取り込む。未保存の変更が無ければ読み直し、あれば保存（ディスク側との 3 者マージ）で統合する。
+    /// 古いメモリのまま学習語一覧・統計を返したり、削除済みの語を保存し直して復活させたりしないための入口処理
+    pub fn sync_learning_from_disk(&self) {
+        let Ok(config) = self.learner.lock().map(|l| l.config().clone()) else {
+            return;
+        };
+        let mut need_flush = false;
+        if let Some(path) = &self.learn_path {
+            need_flush |= sync_shared(
+                &self.learner,
+                &self.learn_disk,
+                path,
+                |l| l.is_dirty(),
+                || Learner::load(path, config.clone()).map(|(l, _)| l),
+            );
+        }
+        if let Some(path) = &self.next_path {
+            need_flush |= sync_shared(
+                &self.next_learner,
+                &self.next_disk,
+                path,
+                |n| n.is_dirty(),
+                || NextWordLearner::load(path, config.clone()).map(|(n, _)| n),
+            );
+        }
+        if need_flush {
+            self.flush_learning(true);
+        }
+    }
+
     /// 学習ファイルへ書き出す。`force` でなければ前回から 5 分経っている場合だけ
     pub fn flush_learning(&self, force: bool) {
         self.flush_fuzzy_stats(force);
@@ -1611,6 +1668,8 @@ impl Runtime {
         } else {
             FLUSH_LOCK_TIMEOUT
         });
+        let learn_was_dirty = self.learner.lock().is_ok_and(|l| l.is_dirty());
+        let next_was_dirty = self.next_learner.lock().is_ok_and(|n| n.is_dirty());
         let result = flush_shared(
             &self.learner,
             path,
@@ -1618,6 +1677,9 @@ impl Runtime {
             |l| l.is_dirty(),
             |l, lock| l.flush_with_lock(path, lock),
         );
+        if learn_was_dirty && matches!(result, Ok(true)) {
+            self.record_disk_meta(&self.learn_disk, path);
+        }
         let next_result = match &self.next_path {
             Some(np) => flush_shared(
                 &self.next_learner,
@@ -1628,6 +1690,12 @@ impl Runtime {
             ),
             None => Ok(true),
         };
+        if let Some(np) = &self.next_path
+            && next_was_dirty
+            && matches!(next_result, Ok(true))
+        {
+            self.record_disk_meta(&self.next_disk, np);
+        }
         if matches!(result, Ok(true) | Err(_))
             && matches!(next_result, Ok(true) | Err(_))
             && let Ok(mut last) = self.last_flush.lock()
@@ -1677,6 +1745,44 @@ impl Runtime {
             config_error: self.config_error.load(Ordering::Relaxed),
         }
     }
+}
+
+/// ファイルの状態（更新時刻・長さ）。`None` はファイルが無い（読めない）
+type DiskMeta = Option<(std::time::SystemTime, u64)>;
+
+fn disk_meta(path: &std::path::Path) -> DiskMeta {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// ディスク側が前回と変わっていたら、未保存の変更が無ければ読み直して置き換える。
+/// 未保存の変更があるときは `true`（呼び出し側が保存でマージする）
+fn sync_shared<T>(
+    m: &Mutex<T>,
+    meta: &Mutex<DiskMeta>,
+    path: &std::path::Path,
+    is_dirty: impl Fn(&T) -> bool,
+    load: impl FnOnce() -> Result<T, nagi_learn::LearnError>,
+) -> bool {
+    let current = disk_meta(path);
+    if meta.lock().is_ok_and(|known| *known == current) {
+        return false;
+    }
+    if m.lock().is_ok_and(|g| is_dirty(&g)) {
+        return true;
+    }
+    if let Ok(loaded) = load()
+        && let Ok(mut g) = m.lock()
+    {
+        if is_dirty(&g) {
+            return true;
+        }
+        *g = loaded;
+        if let Ok(mut known) = meta.lock() {
+            *known = current;
+        }
+    }
+    false
 }
 
 /// 学習ファイルの flock を `m` の外で取ってから、短い間だけ `m` を握って書き出す。

@@ -974,7 +974,11 @@ pub fn judge_interfaces(p: &super::sys::ComProbe) -> ItemResult {
         format!("ITfFunctionProvider: {}", mark(p.function_provider)),
         format!(
             "GetFunction(GUID_NULL, ITfFnConfigure): {}",
-            mark(p.provider_configure)
+            if p.provider_hr.is_empty() {
+                mark(p.provider_configure).to_string()
+            } else {
+                format!("{}（{}）", mark(p.provider_configure), p.provider_hr)
+            }
         ),
     ];
     let mut lines = lines;
@@ -1013,9 +1017,19 @@ pub fn judge_interfaces(p: &super::sys::ComProbe) -> ItemResult {
         .with_evidence(lines);
     }
     if !p.function_provider || !p.provider_configure {
+        let what = if !p.function_provider {
+            "ITfFunctionProvider が実装されていません（QueryInterface に失敗）".to_string()
+        } else if p.provider_hr.is_empty() {
+            "GetFunction(GUID_NULL, ITfFnConfigure) が失敗しました".to_string()
+        } else {
+            format!(
+                "GetFunction(GUID_NULL, ITfFnConfigure) が失敗しました（{}）",
+                p.provider_hr
+            )
+        };
         return ItemResult::ng(
             id,
-            "ITfFunctionProvider::GetFunction(GUID_NULL, ITfFnConfigure) で入口が取得できません。言語のオプションの「オプション」が出ない原因になります",
+            format!("{what}。ITfFnConfigure の入口が取得できず、言語のオプションの「オプション」が出ない原因になります"),
             "報告してください（DLL の実装の不具合です）。設定画面はスタートメニューの「Nagi 設定」・右クリックメニューから開けます。",
         )
         .with_evidence(lines);
@@ -1787,6 +1801,7 @@ mod tests {
             display_attribute_provider: true,
             function_provider: true,
             provider_configure: true,
+            provider_hr: "ok".to_string(),
             error: String::new(),
             mta: Some(Box::new(ComProbe {
                 created: true,

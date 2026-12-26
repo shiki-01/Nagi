@@ -183,6 +183,9 @@ pub struct ComProbe {
     pub function_provider: bool,
     /// `GetFunction(GUID_NULL, IID_ITfFnConfigure)` が成功したか
     pub provider_configure: bool,
+    /// `GetFunction` の結果の区別（`ok` / `no_provider`〈`ITfFunctionProvider` を実装していない〉/
+    /// `0x........`〈`GetFunction` が返した HRESULT。`E_NOINTERFACE` は `0x80004002`〉）。調査できなければ空
+    pub provider_hr: String,
     /// 失敗の理由（例外メッセージ。入力内容は含まない）
     pub error: String,
     /// MTA のスレッドから同じ調査をした結果（STA 側の結果にだけ付く。実行できなければ `None`）
@@ -417,7 +420,7 @@ $r | ConvertTo-Json -Depth 5 -Compress
 const COM_PROBE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$o = [ordered]@{ created = $false; ITfFunctionProvider = $false; provider_configure = $false; error = '' }
+$o = [ordered]@{ created = $false; ITfFunctionProvider = $false; provider_configure = $false; provider_hr = ''; error = '' }
 try {
   $t = [type]::GetTypeFromCLSID([guid]'@@CLSID@@')
   $obj = [Activator]::CreateInstance($t)
@@ -451,7 +454,7 @@ public interface INagiFnProvider {
 public static class NagiProbe {
   public static int Configure(object obj) {
     INagiFnProvider fp = obj as INagiFnProvider;
-    if (fp == null) { return unchecked((int)0x80004002); }
+    if (fp == null) { return 1; }  // not an HRESULT: ITfFunctionProvider is not implemented
     Guid none = Guid.Empty;
     Guid iid = new Guid("88f567c6-1757-49f8-a1b2-89234c1eeff9");
     object result;
@@ -462,8 +465,12 @@ public static class NagiProbe {
 }
 '@
     $hr = [NagiProbe]::Configure($obj)
-    $o['ITfFunctionProvider'] = ($hr -ne -2147467262)
+    # 1 = the object does not implement ITfFunctionProvider; otherwise the HRESULT of GetFunction
+    $o['ITfFunctionProvider'] = ($hr -ne 1)
     $o['provider_configure'] = ($hr -eq 0)
+    if ($hr -eq 1) { $o['provider_hr'] = 'no_provider' }
+    elseif ($hr -eq 0) { $o['provider_hr'] = 'ok' }
+    else { $o['provider_hr'] = ('0x{0:X8}' -f $hr) }
   } catch {
     if (-not $o.error) { $o.error = 'provider: ' + [string]$_.Exception.Message }
   }
@@ -678,10 +685,11 @@ mod tests {
 
     #[test]
     fn com_probe_parses_provider_and_mta() {
-        let out = "{\"created\":true,\"ITfFunctionProvider\":true,\"provider_configure\":true,\"error\":\"\",\
+        let out = "{\"created\":true,\"ITfFunctionProvider\":true,\"provider_configure\":true,\"provider_hr\":\"ok\",\"error\":\"\",\
             \"mta\":{\"created\":true,\"provider_configure\":false,\"error\":\"x\"}}";
         let p = parse_com_probe(out).unwrap();
         assert!(p.function_provider && p.provider_configure);
+        assert_eq!(p.provider_hr, "ok");
         let m = p.mta.unwrap();
         assert!(m.created && !m.provider_configure);
         assert_eq!(m.error, "x");
@@ -719,5 +727,18 @@ mod tests {
         let m = parse_proc_status(status).unwrap();
         assert_eq!((m.working_set_kb, m.private_kb), (123_456, Some(100_000)));
         assert!(parse_proc_status("Name: x").is_none());
+    }
+
+    #[test]
+    fn com_probe_script_is_ascii_and_distinguishes_provider_failures() {
+        assert!(COM_PROBE_SCRIPT.is_ascii());
+        // IFunctionProvider 未実装（fp == null）と GetFunction の E_NOINTERFACE は別のコード
+        assert!(COM_PROBE_SCRIPT.contains("provider_hr"));
+        assert!(COM_PROBE_SCRIPT.contains("'no_provider'"));
+        assert!(COM_PROBE_SCRIPT.contains("if (fp == null) { return 1; }"));
+        let out = "{\"created\":true,\"ITfFunctionProvider\":true,\"provider_configure\":false,\"provider_hr\":\"0x80004002\"}";
+        let p = parse_com_probe(out).unwrap();
+        assert!(p.function_provider && !p.provider_configure);
+        assert_eq!(p.provider_hr, "0x80004002");
     }
 }

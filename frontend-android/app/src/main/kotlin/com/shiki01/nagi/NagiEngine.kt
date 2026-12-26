@@ -322,6 +322,8 @@ internal class NagiEngine(context: Context) {
         try {
             NagiCore.loadError?.let { throw IllegalStateException("ネイティブライブラリを読み込めません: $it") }
             DataInstaller.ensure(app)
+            // 辞書より古い索引は、コアが固定でロードしてしまう前に消す（作り直しは設定 `input.glide` オンのときに行う）
+            if (GlideIndexBuilder.needsBuild(app)) GlideIndexBuilder.indexFile(app).delete()
             val h = NagiCore.nativeNewWithFlags(
                 DataInstaller.dataDir(app).path,
                 DataInstaller.userDir(app).path,

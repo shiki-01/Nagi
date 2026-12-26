@@ -115,7 +115,12 @@ internal fun Context.showLearnedWordsDialog() {
         .setTitle("学習済みの語")
         .setView(body)
         .setPositiveButton("閉じる", null)
-        .setOnDismissListener { list.removeAllViews() }
+        .setOnDismissListener {
+            // 閉じた後に、待機中の検索や通信中の応答で語が再格納されないようにする
+            pending?.let { main.removeCallbacks(it) }
+            generation++
+            list.removeAllViews()
+        }
         .show()
     load(false)
 }

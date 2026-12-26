@@ -262,7 +262,7 @@ pub(crate) fn function_for(
         if group != GUID::zeroed() && group != CLSID_NAGI_TEXT_SERVICE {
             return Err(E_NOINTERFACE.into());
         }
-        let function: ITfFnConfigure = crate::configure::ConfigureFunction.into();
+        let function: ITfFnConfigure = crate::configure::ConfigureFunction::new().into();
         return function.cast();
     }
     if wanted == ITfFnReconversion::IID || wanted == ITfFunction::IID {
