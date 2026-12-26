@@ -519,6 +519,13 @@ auto_check = true
 # 既定: 未指定
 # check_url = "https://nagi.shiki-01.com/updates/macos/latest.json"
 
+[glide]
+# 複数語の連続なぞり（グライド入力。`[input] glide = true` のときだけ働く。タッチ入力のみ）
+# true: 続けてなぞった語を自動確定せず、入力中の文字列の末尾へつなげて、全体を 1 つの文として変換する
+# false: 次のなぞりで、前の語を先頭の候補で確定する（既定）
+# 既定: false
+continuous = false
+
 [rerank]
 # 候補の再ランク（小型 GGUF 言語モデルによる文脈再採点。設計書 §4.5・§4.8）。既定は無効
 # 文節候補・文候補の上位を、左文脈つきの対数尤度（長さ正規化）で並べ替える。

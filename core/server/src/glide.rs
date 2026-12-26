@@ -116,13 +116,15 @@ impl GlideEngine {
         Some(recognizer)
     }
 
-    /// 軌跡から読みの候補を良い順に最大 `limit` 件
+    /// 軌跡から読みの候補を良い順に最大 `limit` 件。`boost` は学習による読みごとの事前確率の加点
+    /// （対数確率。`Recognizer` が上限で丸める。学習を止める状況では常に 0 を返すこと）
     pub fn readings(
         &self,
         dict: &Dictionary,
         points: &[GlidePoint],
         geometry: &SetLayoutGeometryParams,
         limit: usize,
+        boost: &dyn Fn(&str) -> f32,
     ) -> Vec<GlideReading> {
         let Some(recognizer) = self.recognizer_for(geometry) else {
             return Vec::new();
@@ -139,7 +141,7 @@ impl GlideEngine {
             return Vec::new();
         };
         recognizer
-            .recognize(&index, &trace)
+            .recognize_with_prior(&index, &trace, boost)
             .into_iter()
             .take(limit)
             .map(|m| GlideReading {

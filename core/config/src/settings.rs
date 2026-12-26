@@ -432,6 +432,14 @@ pub fn definitions() -> Vec<SettingDef> {
         )
         .platforms(SettingPlatforms::Ios),
         def(
+            "glide.continuous",
+            "入力",
+            "グライド入力で複数語を続けてなぞる",
+            "オンにすると、続けてなぞった語を自動で確定せず、入力中の文字列の末尾へつなげて全体を 1 つの文として変換します。オフ（既定）では、次のなぞりで前の語を確定します。グライド入力がオンのときだけ働きます。",
+            SettingKind::Bool,
+        )
+        .platforms(SettingPlatforms::Ios),
+        def(
             "input.auto_space_alpha",
             "入力",
             "英単語の後に自動でスペース",
@@ -1032,6 +1040,7 @@ fn from_config(config: &Config, key: &str) -> Option<SettingValue> {
         "input.dakuten_cycle" => Some(Text(config.input.dakuten_cycle.as_str().to_string())),
         "input.romaji_carryover" => Some(Bool(config.input.romaji_carryover)),
         "input.glide" => Some(Bool(config.input.glide)),
+        "glide.continuous" => Some(Bool(config.glide.continuous)),
         "input.auto_space_alpha" => Some(Bool(config.input.auto_space_alpha)),
         "input.show_reading" => Some(Bool(config.input.show_reading)),
         "input.space_width" => Some(Text(config.input.space_width.as_str().to_string())),

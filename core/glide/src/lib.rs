@@ -22,4 +22,4 @@ pub mod synth;
 
 pub use geom::{GlideLayout, KeyRect, Pt, TracePoint};
 pub use index::{GlideIndex, IndexBuilder, IndexError};
-pub use recognize::{GlideMatch, MAX_INPUT_POINTS, Params, Recognizer, Stats};
+pub use recognize::{GlideMatch, MAX_INPUT_POINTS, MAX_LEARN_BOOST, Params, Recognizer, Stats};

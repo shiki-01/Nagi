@@ -8,7 +8,9 @@
 
 use crate::action::{Action, Direction};
 use crate::apps::AppsConfig;
-use crate::backend::{BackendCandidate, BackendSegment, Completion, ConversionBackend, TypingHint};
+use crate::backend::{
+    BackendCandidate, BackendSegment, Completion, ConversionBackend, GlideReading, TypingHint,
+};
 use crate::ir::{
     Candidate, CandidateSet, CandidateSource, CursorPos, Preedit, Segment, SegmentKind,
 };
@@ -46,6 +48,10 @@ const FORM_CANDIDATES_MAX: usize = 5;
 const ENGLISH_SPELLINGS_MAX: usize = 3;
 /// グライド入力で認識した読みを、候補として出す最大数
 const GLIDE_READINGS: usize = 5;
+
+/// 左文脈による読みの再順位付けで、文脈の対数確率に掛ける重み（認識のスコアに足す）。
+/// 認識の差を文脈だけで覆しすぎないよう 1 未満にする
+const GLIDE_CONTEXT_WEIGHT: f32 = 0.5;
 
 /// 候補ウィンドウの初期表示（`conversion.initial_view`。設計書 §4.4）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,6 +165,8 @@ pub struct EngineConfig {
     pub retro_review: bool,
     /// グライド入力（`input.glide`）。有効なときだけ `glide_input` がなぞり軌跡を認識する
     pub glide_input: bool,
+    /// グライド入力の連続なぞり（`glide.continuous`）。有効なら、前の語を確定せず末尾へ連結する
+    pub glide_continuous: bool,
     /// アプリごとの既定モード・素通し（`[apps]`）
     pub apps: AppsConfig,
     /// 英語の自動判定（`input.auto_english.mode`。H-51）
@@ -197,6 +205,7 @@ impl Default for EngineConfig {
             fuzzy_input: false,
             retro_review: false,
             glide_input: false,
+            glide_continuous: false,
             apps: AppsConfig::default(),
             auto_english: AutoEnglishMode::default(),
             auto_english_apps: HashMap::new(),
@@ -517,10 +526,12 @@ impl RawMap {
 /// グライド入力の認識結果（入力中の読みの元）
 #[derive(Debug, Clone, PartialEq)]
 struct GlideState {
-    /// 最有力の読み（入力中の文字列に入れたもの）
+    /// 最有力の読み（入力中の文字列に入れたもの。連続なぞりでは連結後の読み全体）
     reading: String,
-    /// 認識した読み（良い順。先頭は `reading` と同じ）
+    /// 認識した読み（良い順。先頭は `reading` と同じ。連続なぞりでは前の読みに末尾の語の各候補を連結したもの）
     readings: Vec<String>,
+    /// 確定・学習の単位となる各ストロークの読み（単一ストロークは 1 要素、連続なぞりは各語を順に持つ）
+    strokes: Vec<String>,
 }
 
 /// 入力中（変換前）の候補の一覧。`reading` が現在の入力と一致する間だけ表示と選択に使う
@@ -1031,8 +1042,9 @@ impl Engine {
 
     /// `glide_input` メソッド（タッチ入力）: QWERTY のなぞり軌跡から読みを求めて入力する。
     /// 1 ストローク = 1 語。`input.glide` が無効・配置（`set_layout_geometry`）が無い・ひらがなモードでない・
-    /// 認識できないときは何も変えず消費しない。認識できたら、入力中・変換中の内容は確定してから、
-    /// 最有力の読みを入力中（Composing）に入れ、認識した読みを変換した表記を出所 `Glide` の候補にする
+    /// 認識できないときは何も変えず消費しない。認識できたら、`glide.continuous` が無効（既定）なら
+    /// 入力中・変換中の内容を確定してから新しい語を始め、有効なら確定せず既存の未確定列の末尾へ連結して
+    /// 文変換・候補更新できるようにする。認識した読みを変換した表記を出所 `Glide` の候補にする
     /// （選ぶとその候補の読みで確定・学習する）
     pub fn glide_input(&mut self, params: &GlideInputParams) -> ProcessKeyResult {
         let mut sess = self.take_session(&params.session_id);
@@ -1068,14 +1080,26 @@ impl Engine {
         let found = self
             .backend
             .glide_readings(&params.points, &geometry, GLIDE_READINGS);
-        let readings: Vec<String> = found
+        let found: Vec<GlideReading> = found
             .into_iter()
-            .map(|g| g.reading)
-            .filter(|r| !r.is_empty())
+            .filter(|g| !g.reading.is_empty())
             .collect();
+        let rerank_left = self.glide_rerank_left_context(sess);
+        let readings = self.rerank_glide_readings(found, &rerank_left);
         let Some(top) = readings.first().cloned() else {
             return false;
         };
+        // 連続なぞり（`glide.continuous = true`）かつすでに未確定の語がある: 自動確定せず末尾へ連結する
+        if self.config.glide_continuous {
+            if matches!(sess.state, State::Converting(_)) {
+                self.append_glide_to_converting(sess, &top);
+                return true;
+            }
+            if matches!(sess.state, State::Composing) {
+                self.append_glide_to_composing(sess, top, readings, commit);
+                return true;
+            }
+        }
         // 前の語（入力中・変換中）は確定して、新しい語を始める。直前もグライド入力で、まだ読みが
         // そのままなら、先頭の候補（変換結果）で確定する（選ぶのを省いた次の語へ進めるように）
         if !matches!(sess.state, State::Direct) {
@@ -1117,6 +1141,7 @@ impl Engine {
         sess.glide = Some(GlideState {
             reading: top.clone(),
             readings,
+            strokes: vec![top.clone()],
         });
         // 認識した読みの変換結果を、すぐに候補として出す。残り（通常の候補）はバックグラウンドで足す
         let items = self.glide_items(sess, &top);
@@ -1128,6 +1153,179 @@ impl Engine {
             items,
         });
         true
+    }
+
+    /// 連続なぞり（`State::Composing`）: 既存の未確定文字列の末尾へ新しい読みを連結し、
+    /// 連結後の全体を 1 つの文として変換した候補を先頭に並べる
+    fn append_glide_to_composing(
+        &self,
+        sess: &mut Session,
+        top: String,
+        readings: Vec<String>,
+        commit: &mut String,
+    ) {
+        sess.composer.flush_pending();
+        sess.composer.move_end();
+        let prefix = sess.composer.text();
+        let mut strokes = match sess.glide.take() {
+            Some(g) if g.reading == prefix => g.strokes,
+            _ if !prefix.is_empty() => vec![prefix.clone()],
+            _ => Vec::new(),
+        };
+        strokes.push(top.clone());
+        sess.last_commit = None;
+        sess.touch_toggle = None;
+        sess.live_conversion = None;
+        sess.live_suppressed = false;
+        sess.english_suppressed = false;
+        sess.auto_english_promoted = None;
+        if prefix.is_empty() {
+            let mut chars = top.chars();
+            if let Some(first) = chars.next() {
+                self.insert_stroke(
+                    sess,
+                    Stroke {
+                        ch: first,
+                        touch: None,
+                        flick: None,
+                    },
+                    commit,
+                );
+            }
+            for c in chars {
+                sess.composer.insert_char(c);
+            }
+        } else {
+            self.backend.cancel_pending();
+            for c in top.chars() {
+                sess.composer.insert_char(c);
+            }
+        }
+        let whole = sess.composer.text();
+        let combined_readings: Vec<String> = readings
+            .into_iter()
+            .map(|r| format!("{prefix}{r}"))
+            .collect();
+        sess.glide = Some(GlideState {
+            reading: whole.clone(),
+            readings: combined_readings,
+            strokes,
+        });
+        let items = self.glide_items(sess, &whole);
+        sess.suggest_selected = None;
+        sess.composing_cands = Some(ComposingCands {
+            partial: true,
+            reading: whole,
+            left_context: sess.left_context.clone(),
+            items,
+        });
+    }
+
+    /// 連続なぞり（`State::Converting`）: 既存の変換中セグメント列を確定せず、末尾へ新しい語を
+    /// 変換して連結し、連結した先頭文節に注目して候補を更新する
+    fn append_glide_to_converting(&self, sess: &mut Session, top: &str) {
+        sess.last_commit = None;
+        sess.touch_toggle = None;
+        sess.raw_map = RawMap::default();
+        let auto_mode = self.converting_auto_english(sess);
+        let left_context = sess.left_context.clone();
+        let State::Converting(conv) = &mut sess.state else {
+            return;
+        };
+        self.ensure_segmented(conv);
+        let mut left = left_context.clone();
+        for seg in &conv.segments {
+            left.push_str(&seg.surface);
+        }
+        let left = tail_chars(&left, LEFT_CONTEXT_CHARS);
+        let converted = self.backend.convert_sentence(top, &left);
+        let joined: String = converted.iter().map(|s| s.reading.as_str()).collect();
+        let appended: Vec<Segment> = if converted.is_empty() || joined != top {
+            vec![Segment::plain(top, SegmentKind::Japanese, 0)]
+        } else {
+            converted
+                .into_iter()
+                .map(|s| Segment {
+                    reading: s.reading,
+                    surface: s.surface,
+                    kind: SegmentKind::Japanese,
+                    candidates: None,
+                    chunk_id: 0,
+                    original: None,
+                })
+                .collect()
+        };
+        let new_focus = conv.segments.len();
+        conv.segments.extend(appended);
+        for (i, seg) in conv.segments.iter_mut().enumerate() {
+            seg.chunk_id = i as u32;
+        }
+        conv.focus = new_focus;
+        conv.range_anchor = None;
+        conv.sentence_alternatives = None;
+        conv.visible = true;
+        self.ensure_candidates(&left_context, &sess.raw_map, conv, new_focus, auto_mode);
+    }
+
+    /// グライド読みの再順位付けに渡す左文脈（未確定の入力があればその表記・読みも末尾へ足す）
+    fn glide_rerank_left_context(&self, sess: &Session) -> String {
+        let mut left = sess.left_context.clone();
+        match &sess.state {
+            State::Direct => {}
+            State::Composing => {
+                let text = sess.composer.text();
+                let chars = text.chars().count();
+                if let Some(surface) = sess
+                    .composing_cands
+                    .as_ref()
+                    .filter(|c| c.reading == text)
+                    .and_then(|c| c.items.first())
+                    .filter(|i| i.covers == chars)
+                    .map(|i| i.surface.as_str())
+                {
+                    left.push_str(surface);
+                } else {
+                    left.push_str(&text);
+                }
+            }
+            State::Converting(conv) => {
+                for seg in &conv.segments {
+                    left.push_str(&seg.surface);
+                }
+            }
+        }
+        left
+    }
+
+    /// 左文脈があれば、認識した読み（上位 [`GLIDE_READINGS`] 件）を左文脈のもとでの尤もらしさで並べ直す。
+    /// 並べ替えは認識のスコア + 文脈の対数確率 × [`GLIDE_CONTEXT_WEIGHT`] の降順（同点は認識順）。
+    /// 左文脈が空・読みが 1 つ・バックエンドが採点できないときは認識の順位のまま
+    fn rerank_glide_readings(&self, found: Vec<GlideReading>, left_context: &str) -> Vec<String> {
+        const FLOOR: f32 = -1000.0;
+        let left = tail_chars(left_context, LEFT_CONTEXT_CHARS);
+        let readings: Vec<String> = found.iter().map(|g| g.reading.clone()).collect();
+        if left.is_empty() || readings.len() < 2 {
+            return readings;
+        }
+        let Some(ctx) = self
+            .backend
+            .score_glide_readings(&readings, &left)
+            .filter(|c| c.len() == readings.len())
+        else {
+            return readings;
+        };
+        let clean = |x: f32| if x.is_finite() { x.max(FLOOR) } else { FLOOR };
+        let mut order: Vec<(usize, f32)> = found
+            .iter()
+            .zip(&ctx)
+            .enumerate()
+            .map(|(i, (g, c))| (i, g.score + GLIDE_CONTEXT_WEIGHT * clean(*c)))
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        order
+            .into_iter()
+            .map(|(i, _)| found[i].reading.clone())
+            .collect()
     }
 
     /// グライド入力で認識した各読みの変換結果（出所 `Glide`）。最有力の読みは左文脈つきの
@@ -3549,6 +3747,7 @@ impl Engine {
         let mut notified = false;
         let auto_eng_composing = self.composing_auto_english(sess);
         let promoted = sess.auto_english_promoted.take();
+        let glide = sess.glide.take();
         let pieces = match std::mem::replace(&mut sess.state, State::Direct) {
             State::Direct => None,
             State::Composing => {
@@ -3588,11 +3787,36 @@ impl Engine {
                             }
                             commit.push_str(rest);
                         }
-                        _ => commit.push_str(&self.committed_pieces_text(
-                            sess.mode,
-                            &pieces,
-                            &flushed_text,
-                        )),
+                        _ => {
+                            let text =
+                                self.committed_pieces_text(sess.mode, &pieces, &flushed_text);
+                            // グライド入力由来の未編集の読みを Enter で確定した場合も学習対象として通知する
+                            // （`notify_commit` が `secure_input` を伝えるので、セキュア時は学習側が除外する）
+                            if !text.is_empty()
+                                && let Some(g) =
+                                    glide.as_ref().filter(|g| g.reading == flushed_text)
+                            {
+                                let segments: Vec<Segment> = g
+                                    .strokes
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, r)| Segment {
+                                        reading: r.clone(),
+                                        surface: kana_mode_surface(sess.mode, r)
+                                            .unwrap_or_else(|| r.clone()),
+                                        kind: SegmentKind::Japanese,
+                                        candidates: None,
+                                        chunk_id: i as u32,
+                                        original: None,
+                                    })
+                                    .collect();
+                                if !segments.is_empty() {
+                                    self.notify_commit(sess, &segments);
+                                    notified = true;
+                                }
+                            }
+                            commit.push_str(&text);
+                        }
                     }
                     (!pieces.is_empty()).then_some(pieces)
                 }

@@ -1188,6 +1188,15 @@ impl RerankPromptFormat {
     }
 }
 
+/// グライド入力（なぞり入力）のセクション（`[glide]`。有効・無効は `[input] glide`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlideSection {
+    /// 複数語の連続なぞり。true なら、続けてなぞった語を自動確定せず入力中の文字列の末尾へ連結し、
+    /// 全体を 1 つの文として変換する。false なら、次のなぞりで前の語を確定する。既定: false。
+    pub continuous: bool,
+}
+
 /// 候補の再ランク（小型 LM による文脈再採点）のセクション（`[rerank]`。設計書 §4.5・§4.8）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1450,6 +1459,8 @@ pub struct Config {
     pub style: StyleSection,
     /// 候補の再ランクセクション。
     pub rerank: RerankSection,
+    /// グライド入力セクション。
+    pub glide: GlideSection,
 }
 
 impl Config {
@@ -1741,6 +1752,7 @@ const KNOWN_KEYS: &[&str] = &[
     "windows",
     "style",
     "rerank",
+    "glide",
 ];
 
 /// `[input.fuzzy]` の既知キー。
@@ -1828,6 +1840,7 @@ fn get_known_section_keys(section: &str) -> &'static [&'static str] {
         "snippet" => &["enabled"],
         "keymap" => &["preset", "composing", "converting"],
         "update" => &["auto_check", "check_url"],
+        "glide" => &["continuous"],
         "rerank" => &[
             "enabled",
             "model_path",
@@ -2349,6 +2362,15 @@ foo = 42
                 .iter()
                 .any(|e| e.contains("style.gpu_layers"))
         );
+    }
+
+    #[test]
+    fn glide_section_defaults_and_parses() {
+        let config = Config::default();
+        assert!(!config.glide.continuous);
+        let (parsed, issues) = parse("[glide]\ncontinuous = true\n").unwrap();
+        assert!(parsed.glide.continuous);
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]

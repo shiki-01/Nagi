@@ -206,6 +206,15 @@ pub trait ConversionBackend: Send + Sync {
         Vec::new()
     }
 
+    /// グライド入力: 認識した読みの候補 `readings` を、左文脈 `left_context` のもとでの尤もらしさ
+    /// （対数確率。大きいほど良い。`readings` と同じ順・同じ長さ）で採点する。engine は認識のスコアに
+    /// 重みをつけて足し、上位の読みを並べ直す。モデルが無い・時間内に求められない・非対応なら `None`
+    /// （認識の順位のまま。既定実装は非対応）
+    fn score_glide_readings(&self, readings: &[String], left_context: &str) -> Option<Vec<f32>> {
+        let _ = (readings, left_context);
+        None
+    }
+
     /// 予測変換の候補（学習キャッシュ・ユーザー辞書の前方一致。良い順、最大 `limit` 件）。
     /// `prefix` は入力中の読み（ひらがな）。`ctx` は secure input・アプリの学習停止を判断するための状況で、
     /// 学習を止める状況では、学習キャッシュ由来の候補を出さないこと（ユーザー辞書は利用者が登録したものなので出してよい）。

@@ -251,3 +251,41 @@ fn real_dictionary_weighted_accuracy() {
     );
     assert!(rate >= 0.92, "top5 {rate:.3}");
 }
+
+#[test]
+fn learning_boost_is_capped_and_default_is_unchanged() {
+    use nagi_glide::MAX_LEARN_BOOST;
+    let (index, words) = index_with_distractors();
+    let layout = GlideLayout::qwerty_phone();
+    let recognizer = Recognizer::new(layout.clone());
+    let mut rng = Rng::new(7);
+    // 候補が 2 つ以上出る軌跡を探す
+    let (trace, base) = words
+        .iter()
+        .filter_map(|(r, _)| synth::generate(&layout, r, &SynthParams::noisy(), &mut rng))
+        .map(|t| {
+            let b = recognizer.recognize(&index, &t);
+            (t, b)
+        })
+        .find(|(_, b)| b.len() >= 2)
+        .expect("候補が 2 つ以上出る軌跡がある");
+    // ブーストなし（0）は従来と同じ
+    assert_eq!(
+        recognizer.recognize_with_prior(&index, &trace, &|_| 0.0),
+        base
+    );
+    // 2 位の読みへ巨大なブーストを与えても、加算は上限まで
+    let second = base[1].reading.clone();
+    let boosted = recognizer.recognize_with_prior(&index, &trace, &|r| {
+        if r == second { 1000.0 } else { f32::NAN }
+    });
+    let m = boosted.iter().find(|m| m.reading == second).unwrap();
+    assert!((m.score - base[1].score - MAX_LEARN_BOOST).abs() < 1e-4);
+    // 負・NaN のブーストは無視される
+    let ignored = recognizer.recognize_with_prior(&index, &trace, &|_| -5.0);
+    assert_eq!(ignored, base);
+    // 上限より小さい差の 2 位は、ブーストで 1 位へ昇格する
+    if base[0].score - base[1].score < MAX_LEARN_BOOST {
+        assert_eq!(boosted[0].reading, second);
+    }
+}

@@ -2,12 +2,15 @@
 //! モックのバックエンドが返す読みを使って、状態機械の振る舞い（入力中の読み・候補・確定・学習）を確認する
 
 use nagi_engine::{
-    CommitContext, CommitObserver, CommittedSegment, Engine, EngineConfig, MockBackend, StateKind,
+    BackendCandidate, BackendSegment, CommitContext, CommitObserver, CommittedSegment,
+    ConversionBackend, Engine, EngineConfig, GlideReading, MockBackend, StateKind, parse_key,
 };
 use nagi_protocol::methods::{
-    GlideInputParams, GlidePoint, LayoutKey, ReadingInput, SetLayoutGeometryParams,
+    GlideInputParams, GlidePoint, LayoutKey, ReadingInput, SetContextParams,
+    SetLayoutGeometryParams, SurroundingText,
 };
 use nagi_protocol::view::{CandidateSource, InputMode};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn config(enabled: bool) -> EngineConfig {
@@ -260,5 +263,301 @@ fn glide_candidates_disappear_with_the_composing_text() {
         items
             .iter()
             .all(|i| !i.sources.contains(&CandidateSource::Glide))
+    );
+}
+
+type GlideScorer = Box<dyn Fn(&str, &[String]) -> Option<Vec<f32>> + Send + Sync>;
+
+/// ストロークごとに異なる認識結果と、左文脈スコアを返せるテスト用バックエンド
+struct SequencedGlideBackend {
+    inner: MockBackend,
+    strokes: Vec<Vec<GlideReading>>,
+    call: AtomicUsize,
+    /// `(left_context, readings) -> Option<scores>`
+    scorer: Option<GlideScorer>,
+}
+
+impl ConversionBackend for SequencedGlideBackend {
+    fn name(&self) -> &str {
+        "sequenced-glide"
+    }
+
+    fn convert_sentence(&self, reading: &str, left_context: &str) -> Vec<BackendSegment> {
+        self.inner.convert_sentence(reading, left_context)
+    }
+
+    fn segment_candidates(
+        &self,
+        reading: &str,
+        left_context: &str,
+        limit: usize,
+    ) -> Vec<BackendCandidate> {
+        self.inner.segment_candidates(reading, left_context, limit)
+    }
+
+    fn glide_readings(
+        &self,
+        _points: &[GlidePoint],
+        _geometry: &SetLayoutGeometryParams,
+        limit: usize,
+    ) -> Vec<GlideReading> {
+        let i = self.call.fetch_add(1, Ordering::SeqCst);
+        self.strokes
+            .get(i)
+            .or_else(|| self.strokes.last())
+            .map(|v| v.iter().take(limit).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn score_glide_readings(&self, readings: &[String], left_context: &str) -> Option<Vec<f32>> {
+        self.scorer.as_ref().and_then(|f| f(left_context, readings))
+    }
+}
+
+#[derive(Default)]
+struct SecureAwareRecorder(Mutex<Vec<(bool, String, String)>>);
+
+impl CommitObserver for SecureAwareRecorder {
+    fn on_commit(&self, ctx: &CommitContext<'_>, segments: &[CommittedSegment]) {
+        let mut v = self.0.lock().unwrap();
+        for s in segments {
+            v.push((ctx.secure_input, s.reading.clone(), s.surface.clone()));
+        }
+    }
+
+    fn on_forget(&self, _: &CommitContext<'_>, _: &str, _: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn left_context_promotes_second_glide_reading_to_first() {
+    let inner = MockBackend::new()
+        .with_sentence("かんじ", vec![("かんじ", vec!["漢字", "感じ"])])
+        .with_sentence("かんい", vec![("かんい", vec!["簡易"])])
+        .with_segments("かんじ", vec!["漢字"])
+        .with_segments("かんい", vec!["簡易"])
+        .with_segments("かんし", vec!["監視"]);
+    let b = SequencedGlideBackend {
+        inner,
+        strokes: vec![vec![
+            GlideReading {
+                reading: "かんじ".into(),
+                score: -1.0,
+            },
+            GlideReading {
+                reading: "かんい".into(),
+                score: -1.2,
+            },
+            GlideReading {
+                reading: "かんし".into(),
+                score: -2.5,
+            },
+        ]],
+        call: AtomicUsize::new(0),
+        scorer: Some(Box::new(|left, readings| {
+            // 左文脈「てつづきを」のときは 2 位の「かんい」を強く支持する
+            if left.contains("てつづきを") {
+                Some(
+                    readings
+                        .iter()
+                        .map(|r| match r.as_str() {
+                            "かんい" => -0.5,
+                            "かんじ" => -5.0,
+                            _ => -8.0,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            }
+        })),
+    };
+    let mut e = Engine::new(Arc::new(b), config(true));
+    e.set_layout_geometry(&geometry("qwerty-1"));
+
+    // 左文脈なし: 認識順のまま 1 位は「かんじ」
+    let r = e.glide_input(&stroke(None));
+    assert_eq!(r.preedit.as_ref().unwrap().text, "かんじ");
+    assert_eq!(r.candidates.as_ref().unwrap().items[0].surface, "漢字");
+    e.perform_action("s", &nagi_protocol::methods::TouchAction::Cancel);
+
+    // 左文脈あり: 2 位の「かんい」が 1 位へ昇格する
+    e.set_context(
+        "s",
+        &SetContextParams {
+            session_id: "s".into(),
+            surrounding_text: Some(SurroundingText {
+                text: "てつづきを".into(),
+                cursor: 5,
+            }),
+            app_id: None,
+            secure_input: Some(false),
+        },
+    );
+    let r = e.glide_input(&stroke(None));
+    assert_eq!(r.preedit.as_ref().unwrap().text, "かんい");
+    assert_eq!(r.candidates.as_ref().unwrap().items[0].surface, "簡易");
+}
+
+#[test]
+fn glide_continuous_concatenates_two_strokes_while_default_auto_commits() {
+    let make = |continuous: bool| {
+        let inner = MockBackend::new()
+            .with_sentence("がっこう", vec![("がっこう", vec!["学校"])])
+            .with_sentence("しんぶん", vec![("しんぶん", vec!["新聞"])])
+            .with_sentence(
+                "がっこうしんぶん",
+                vec![("がっこう", vec!["学校"]), ("しんぶん", vec!["新聞"])],
+            )
+            .with_segments("がっこうしんぷん", vec!["学校神父ん"]);
+        let b = SequencedGlideBackend {
+            inner,
+            strokes: vec![
+                vec![GlideReading {
+                    reading: "がっこう".into(),
+                    score: -1.0,
+                }],
+                vec![
+                    GlideReading {
+                        reading: "しんぶん".into(),
+                        score: -1.0,
+                    },
+                    GlideReading {
+                        reading: "しんぷん".into(),
+                        score: -1.5,
+                    },
+                ],
+            ],
+            call: AtomicUsize::new(0),
+            scorer: None,
+        };
+        let mut e = Engine::new(
+            Arc::new(b),
+            EngineConfig {
+                glide_input: true,
+                glide_continuous: continuous,
+                ..EngineConfig::default()
+            },
+        );
+        e.set_layout_geometry(&geometry("qwerty-1"));
+        e
+    };
+
+    // 既定（false）: 2 ストローク目で 1 語目を自動確定する
+    assert!(!EngineConfig::default().glide_continuous);
+    let mut off = make(false);
+    let r1 = off.glide_input(&stroke(None));
+    assert!(r1.commit.is_none());
+    assert_eq!(r1.preedit.as_ref().unwrap().text, "がっこう");
+    let r2 = off.glide_input(&stroke(None));
+    assert_eq!(r2.commit.as_deref(), Some("学校"));
+    assert_eq!(r2.preedit.as_ref().unwrap().text, "しんぶん");
+
+    // 有効（true）: 2 ストローク目で確定せず連結し、文変換候補を出す
+    let recorder = Arc::new(SecureAwareRecorder::default());
+    let mut on = make(true);
+    on.set_commit_observer(recorder.clone());
+    let r1 = on.glide_input(&stroke(None));
+    assert!(r1.commit.is_none());
+    assert_eq!(r1.preedit.as_ref().unwrap().text, "がっこう");
+    let r2 = on.glide_input(&stroke(None));
+    assert!(r2.commit.is_none(), "連続なぞりでは自動確定しない");
+    assert_eq!(r2.preedit.as_ref().unwrap().text, "がっこうしんぶん");
+    assert_eq!(on.snapshot("s").unwrap().state, StateKind::Composing);
+    let cands = r2.candidates.expect("連結後の文変換候補");
+    assert_eq!(cands.items[0].surface, "学校新聞");
+    assert_eq!(cands.items[0].sources[0], CandidateSource::Glide);
+
+    // Space で文変換して Enter 確定すると 2 文節とも学習通知される
+    let sp = on.perform_action("s", &nagi_protocol::methods::TouchAction::Space);
+    assert_eq!(sp.preedit.as_ref().unwrap().text, "学校新聞");
+    let ent = on.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(ent.commit.as_deref(), Some("学校新聞"));
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        vec![
+            (false, "がっこう".into(), "学校".into()),
+            (false, "しんぶん".into(), "新聞".into()),
+        ]
+    );
+}
+
+#[test]
+fn glide_continuous_in_converting_appends_segment_without_committing() {
+    let inner = MockBackend::new()
+        .with_sentence("がっこう", vec![("がっこう", vec!["学校"])])
+        .with_sentence("しんぶん", vec![("しんぶん", vec!["新聞"])])
+        .with_segments("しんぶん", vec!["新聞", "新文"]);
+    let b = SequencedGlideBackend {
+        inner,
+        strokes: vec![
+            vec![GlideReading {
+                reading: "がっこう".into(),
+                score: -1.0,
+            }],
+            vec![GlideReading {
+                reading: "しんぶん".into(),
+                score: -1.0,
+            }],
+        ],
+        call: AtomicUsize::new(0),
+        scorer: None,
+    };
+    let mut e = Engine::new(
+        Arc::new(b),
+        EngineConfig {
+            glide_input: true,
+            glide_continuous: true,
+            ..EngineConfig::default()
+        },
+    );
+    e.set_layout_geometry(&geometry("qwerty-1"));
+
+    e.glide_input(&stroke(None));
+    e.perform_action("s", &nagi_protocol::methods::TouchAction::Space);
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::Converting);
+
+    let r2 = e.glide_input(&stroke(None));
+    assert!(r2.commit.is_none());
+    assert_eq!(e.snapshot("s").unwrap().state, StateKind::Converting);
+    let preedit = r2.preedit.expect("連結後のプリエディット");
+    assert_eq!(preedit.text, "学校新聞");
+    assert_eq!(preedit.segments.len(), 2);
+    assert_eq!(preedit.focus, Some(1));
+    assert!(r2.candidates.as_ref().is_some_and(|c| c.visible));
+}
+
+#[test]
+fn enter_commit_notifies_observer_for_glide_words_with_secure_flag() {
+    let recorder = Arc::new(SecureAwareRecorder::default());
+    let mut e = engine(true);
+    e.set_commit_observer(recorder.clone());
+
+    // 非セキュア: Enter 確定でグライド入力由来の語が通知される
+    e.glide_input(&stroke(None));
+    let r = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(r.commit.as_deref(), Some("かんじ"));
+
+    // セキュア: secure_input = true で通知される（LearningObserver 側で除外される）
+    e.set_context(
+        "s",
+        &SetContextParams {
+            session_id: "s".into(),
+            surrounding_text: None,
+            app_id: None,
+            secure_input: Some(true),
+        },
+    );
+    e.glide_input(&stroke(None));
+    let r = e.process_key("s", &parse_key("Enter").unwrap());
+    assert_eq!(r.commit.as_deref(), Some("かんじ"));
+
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        vec![
+            (false, "かんじ".into(), "かんじ".into()),
+            (true, "かんじ".into(), "かんじ".into()),
+        ]
     );
 }

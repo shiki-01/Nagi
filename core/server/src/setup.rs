@@ -230,6 +230,7 @@ pub fn engine_config_from(config: &Config) -> (EngineConfig, Vec<Event>) {
             },
             romaji_carryover: config.input.romaji_carryover,
             glide_input: config.input.glide,
+            glide_continuous: config.glide.continuous,
             auto_space_alpha: config.input.auto_space_alpha,
             persona: Some(config.profile.persona.trim().to_string()).filter(|p| !p.is_empty()),
             space_width: match config.input.space_width {

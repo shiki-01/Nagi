@@ -331,3 +331,317 @@ fn file_only_mode_does_not_build_an_index_in_memory() {
     assert_eq!(glide(&mut none, "がっこう", 1)["consumed"], false);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 候補が 2 つ以上出て、1 位と 2 位のスコア差が `MAX_LEARN_BOOST` 未満になる軌跡を合成して探す
+fn ambiguous_trace(dict: &nagi_dict::Dictionary) -> (Value, String, String) {
+    use nagi_glide::{MAX_LEARN_BOOST, Recognizer};
+    let index = GlideIndex::from_dictionary(dict);
+    let lay = layout();
+    let rec = Recognizer::new(lay.clone());
+    let readings = [
+        "かんじ",
+        "かんし",
+        "かんい",
+        "たいへん",
+        "がっこう",
+        "しんぶん",
+    ];
+    for seed in 1..200u64 {
+        let mut rng = Rng::new(seed);
+        for &r in &readings {
+            let Some(pts) = generate(&lay, r, &SynthParams::noisy(), &mut rng) else {
+                continue;
+            };
+            let matches = rec.recognize(&index, &pts);
+            if matches.len() >= 2
+                && matches[0].score > matches[1].score
+                && matches[0].score - matches[1].score < MAX_LEARN_BOOST * 0.8
+            {
+                let json_pts = Value::Array(
+                    pts.iter()
+                        .map(|p| json!({"x": p.x, "y": p.y, "t": p.t}))
+                        .collect(),
+                );
+                return (
+                    json_pts,
+                    matches[0].reading.clone(),
+                    matches[1].reading.clone(),
+                );
+            }
+        }
+    }
+    panic!("2 候補以上かつ差が MAX_LEARN_BOOST 未満の軌跡が見つからない");
+}
+
+#[test]
+fn learning_boost_promotes_learned_reading_and_is_disabled_in_secure_input() {
+    let extra = format!("{EXTRA}かんし\t1\t1\t3100\t監視\nかんい\t1\t1\t3100\t簡易\n");
+    let dict = dict_with_extra(&extra);
+    let (pts, first, second) = ambiguous_trace(&dict);
+
+    let mut config = Config::default();
+    config.input.glide = true;
+    let runtime = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables {
+            sync_budget: std::time::Duration::from_millis(1000),
+            ..Tunables::from_config(&config)
+        },
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let pipeline = Pipeline::new(Some(dict.clone()), None, runtime.clone());
+    let mut reload = Reloadable::detached();
+    reload.dict = Some(dict);
+    let mut s = Server::from_built(Built {
+        pipeline: Arc::new(pipeline),
+        runtime,
+        config,
+        reload,
+        notes: Vec::new(),
+    });
+    send(
+        &mut s,
+        "initialize",
+        json!({"protocol_version":1,"client_name":"t","client_version":"0","os":"ios"}),
+    );
+    send(&mut s, "set_layout_geometry", geometry_params("qwerty-1"));
+
+    // 学習前: 1 位は `first`
+    let r = send(
+        &mut s,
+        "glide_input",
+        json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+    );
+    assert_eq!(r["preedit"]["text"], first, "{r}");
+
+    // 2 位の候補（`second`）を何度か選んで学習させる
+    let second_idx = items(&r)
+        .iter()
+        .position(|(_, _, rd)| rd.as_deref() == Some(second.as_str()))
+        .expect("2 位の読みの候補がある");
+    for _ in 0..8 {
+        let r = send(
+            &mut s,
+            "glide_input",
+            json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+        );
+        let idx = items(&r)
+            .iter()
+            .position(|(_, _, rd)| rd.as_deref() == Some(second.as_str()))
+            .unwrap_or(second_idx);
+        send(
+            &mut s,
+            "select_candidate",
+            json!({"session_id":"s","index":idx}),
+        );
+    }
+
+    // 非セキュア: 学習ブーストにより `second` が 1 位へ昇格する
+    let r = send(
+        &mut s,
+        "glide_input",
+        json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+    );
+    assert_eq!(
+        r["preedit"]["text"], second,
+        "学習ブーストで {second} が 1 位になる: {r}"
+    );
+    send(
+        &mut s,
+        "perform_action",
+        json!({"session_id":"s","action":{"type":"cancel"}}),
+    );
+
+    // secure_input == true: ブーストされず元の 1 位（`first`）に戻る
+    send(
+        &mut s,
+        "set_context",
+        json!({"session_id":"s","secure_input":true}),
+    );
+    let r = send(
+        &mut s,
+        "glide_input",
+        json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+    );
+    assert_eq!(
+        r["preedit"]["text"], first,
+        "secure_input では学習ブーストが効かない: {r}"
+    );
+}
+
+/// 左文脈に応じて `score` を変えるテスト用モデル
+struct ContextScoreModel {
+    favored_reading: String,
+    trigger_context: String,
+}
+
+impl nagi_infer::ConversionModel for ContextScoreModel {
+    fn id(&self) -> &str {
+        "context-score-mock"
+    }
+
+    fn convert(
+        &mut self,
+        _req: &nagi_infer::ConvertRequest,
+    ) -> Result<Vec<nagi_infer::Hypothesis>, nagi_infer::InferError> {
+        Err(nagi_infer::InferError::Other("未登録".into()))
+    }
+
+    fn score(
+        &mut self,
+        req: &nagi_infer::ConvertRequest,
+        candidates: &[String],
+    ) -> Result<Vec<f32>, nagi_infer::InferError> {
+        let s = if req.left_context.contains(&self.trigger_context) {
+            if req.reading == self.favored_reading {
+                -0.1
+            } else {
+                -20.0
+            }
+        } else {
+            -1.0
+        };
+        Ok(candidates.iter().map(|_| s).collect())
+    }
+}
+
+#[test]
+fn left_context_llm_scoring_promotes_second_glide_reading() {
+    let extra = format!("{EXTRA}かんし\t1\t1\t3100\t監視\nかんい\t1\t1\t3100\t簡易\n");
+    let dict = dict_with_extra(&extra);
+    let (pts, first, second) = ambiguous_trace(&dict);
+
+    let mut config = Config::default();
+    config.input.glide = true;
+    let runtime = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        true,
+        Tunables {
+            sync_budget: std::time::Duration::from_millis(1000),
+            ..Tunables::from_config(&config)
+        },
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let model = Box::new(ContextScoreModel {
+        favored_reading: second.clone(),
+        trigger_context: "左文脈テスト".into(),
+    });
+    let pipeline = Pipeline::new(Some(dict.clone()), Some(model), runtime.clone());
+    let mut reload = Reloadable::detached();
+    reload.dict = Some(dict);
+    let mut s = Server::from_built(Built {
+        pipeline: Arc::new(pipeline),
+        runtime,
+        config,
+        reload,
+        notes: Vec::new(),
+    });
+    send(
+        &mut s,
+        "initialize",
+        json!({"protocol_version":1,"client_name":"t","client_version":"0","os":"ios"}),
+    );
+    send(&mut s, "set_layout_geometry", geometry_params("qwerty-1"));
+
+    // 左文脈なし: 元の 1 位
+    let r = send(
+        &mut s,
+        "glide_input",
+        json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+    );
+    assert_eq!(r["preedit"]["text"], first, "{r}");
+    send(
+        &mut s,
+        "perform_action",
+        json!({"session_id":"s","action":{"type":"cancel"}}),
+    );
+
+    // 左文脈あり: LLM 採点により 2 位が 1 位へ昇格する
+    send(
+        &mut s,
+        "set_context",
+        json!({
+            "session_id": "s",
+            "surrounding_text": {"text": "左文脈テスト", "cursor": 6},
+            "secure_input": false
+        }),
+    );
+    let r = send(
+        &mut s,
+        "glide_input",
+        json!({"session_id":"s","points":pts,"layout_id":"qwerty-1"}),
+    );
+    assert_eq!(r["preedit"]["text"], second, "{r}");
+}
+
+#[test]
+fn continuous_mode_concatenates_two_strokes_and_records_learning_on_enter() {
+    let mut config = Config::default();
+    config.input.glide = true;
+    config.glide.continuous = true;
+    let runtime = Runtime::new(
+        SystemInfo {
+            total_memory_mb: 16384,
+            cpu_cores: 8,
+            has_gpu: false,
+        },
+        false,
+        Tunables {
+            sync_budget: std::time::Duration::from_millis(1000),
+            ..Tunables::from_config(&config)
+        },
+        Learner::new(LearnConfig::default()),
+        None,
+    );
+    let dict = dict_with_extra(EXTRA);
+    let pipeline = Pipeline::new(Some(dict.clone()), None, runtime.clone());
+    let mut reload = Reloadable::detached();
+    reload.dict = Some(dict);
+    let mut s = Server::from_built(Built {
+        pipeline: Arc::new(pipeline),
+        runtime: runtime.clone(),
+        config,
+        reload,
+        notes: Vec::new(),
+    });
+    send(
+        &mut s,
+        "initialize",
+        json!({"protocol_version":1,"client_name":"t","client_version":"0","os":"ios"}),
+    );
+    send(&mut s, "set_layout_geometry", geometry_params("qwerty-1"));
+
+    let r1 = glide(&mut s, "がっこう", 1);
+    assert!(r1.get("commit").is_none());
+    assert_eq!(r1["preedit"]["text"], "がっこう", "{r1}");
+
+    let r2 = glide(&mut s, "しんぶん", 2);
+    assert!(
+        r2.get("commit").is_none(),
+        "連続なぞりでは自動確定しない: {r2}"
+    );
+    assert_eq!(r2["preedit"]["text"], "がっこうしんぶん", "{r2}");
+    let c = items(&r2);
+    assert_eq!(c[0].0, "学校新聞", "{c:?}");
+
+    // Enter で確定すると各ストロークの読みが学習される
+    let ent = send(
+        &mut s,
+        "process_key",
+        json!({"session_id":"s","keysym":0xff0d,"keycode":0,"text":"\r","modifiers":{},"kind":"down"}),
+    );
+    assert_eq!(ent["commit"], "がっこうしんぶん", "{ent}");
+    assert!(!runtime.learn_counts("がっこう").is_empty());
+    assert!(!runtime.learn_counts("しんぶん").is_empty());
+}

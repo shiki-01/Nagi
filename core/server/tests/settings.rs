@@ -98,6 +98,7 @@ fn get_settings_returns_defaults_and_not_explicit() {
         let expected = if i["key"] == "input.dakuten_cycle"
             || i["key"] == "input.fuzzy.use_touch_coords"
             || i["key"] == "input.glide"
+            || i["key"] == "glide.continuous"
         {
             "ios"
         } else if i["key"] == "input.show_reading"

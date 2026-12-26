@@ -31,6 +31,9 @@ pub const MAX_INPUT_POINTS: usize = 2048;
 /// 語コストを対数確率に直す尺度（Mozc の語コストは `-500 ln p` 相当）
 const COST_SCALE: f32 = 500.0;
 
+/// 学習による読みの事前確率ブースト（対数確率）の上限。学習が認識を覆さないよう小さく抑える
+pub const MAX_LEARN_BOOST: f32 = 2.0;
+
 /// 認識のパラメータ
 #[derive(Debug, Clone, PartialEq)]
 pub struct Params {
@@ -204,11 +207,32 @@ impl Recognizer {
         self.recognize_stats(index, trace).0
     }
 
+    /// [`Recognizer::recognize`] に、学習による読みの事前確率ブースト `boost(読み)`（対数確率）を足したもの。
+    /// ブーストは `0..=MAX_LEARN_BOOST` に丸めてスコアへ加え、並べ直す
+    pub fn recognize_with_prior(
+        &self,
+        index: &GlideIndex,
+        trace: &[TracePoint],
+        boost: &dyn Fn(&str) -> f32,
+    ) -> Vec<GlideMatch> {
+        self.recognize_stats_with_prior(index, trace, boost).0
+    }
+
     /// [`Recognizer::recognize`] に、処理の内訳（走査数・候補数・段階ごとの時間）を添えたもの
     pub fn recognize_stats(
         &self,
         index: &GlideIndex,
         trace: &[TracePoint],
+    ) -> (Vec<GlideMatch>, Stats) {
+        self.recognize_stats_with_prior(index, trace, &|_| 0.0)
+    }
+
+    /// [`Recognizer::recognize_stats`] に学習ブースト（[`Recognizer::recognize_with_prior`]）を足したもの
+    pub fn recognize_stats_with_prior(
+        &self,
+        index: &GlideIndex,
+        trace: &[TracePoint],
+        boost: &dyn Fn(&str) -> f32,
     ) -> (Vec<GlideMatch>, Stats) {
         let mut stats = Stats::default();
         let t0 = std::time::Instant::now();
@@ -361,6 +385,12 @@ impl Recognizer {
             }
         }
         results.retain(|m| m.location <= p.max_location && m.shape <= p.max_shape);
+        for m in &mut results {
+            let b = boost(&m.reading);
+            if b.is_finite() {
+                m.score += b.clamp(0.0, MAX_LEARN_BOOST);
+            }
+        }
         results.sort_by(|a, b| {
             b.score
                 .total_cmp(&a.score)

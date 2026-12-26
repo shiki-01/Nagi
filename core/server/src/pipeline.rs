@@ -40,6 +40,9 @@ const CHUNK_TARGET_CHARS: usize = 30;
 const CACHE_CAPACITY: usize = 512;
 /// 学習結果で LLM の変換を置き換える最小スコア（`ln(1+count)` × 減衰。14 日以内の 1 回の確定なら超える）
 const LEARN_OVERRIDE_MIN_SCORE: f64 = 0.3;
+/// グライド認識で、学習スコア（`ln(1 + 確定回数)` ×減衰）を読みの事前確率の加点へ直す重み
+const GLIDE_LEARN_WEIGHT: f32 = 0.5;
+
 /// 文脈のハッシュ（学習の context_hash）に使う左文脈の文字数（engine が渡す上限）
 const HASH_CONTEXT_CHARS: usize = 40;
 /// キャリブレーション用の変換対象
@@ -1668,9 +1671,43 @@ impl ConversionBackend for Pipeline {
         limit: usize,
     ) -> Vec<nagi_engine::GlideReading> {
         match &self.dict {
-            Some(dict) => self.glide.readings(dict, points, geometry, limit),
+            Some(dict) => {
+                // 学習済みの読みの事前確率加点。`learn_lookup` は secure input・学習停止アプリでは空を返すので、
+                // その状況では加点しない
+                let boost = |reading: &str| {
+                    self.learn_lookup(reading, context_hash(""))
+                        .first()
+                        .map_or(0.0, |(_, score)| {
+                            (*score as f32).max(0.0) * GLIDE_LEARN_WEIGHT
+                        })
+                };
+                self.glide.readings(dict, points, geometry, limit, &boost)
+            }
             None => Vec::new(),
         }
+    }
+
+    fn score_glide_readings(&self, readings: &[String], left_context: &str) -> Option<Vec<f32>> {
+        let eff = self.runtime.effective();
+        let llm = self.llm.get().filter(|_| eff.use_llm)?;
+        let scorer = LlmReadingScorer {
+            llm,
+            persona: eff.persona.clone(),
+            n_threads: eff.n_threads,
+        };
+        // 各読みの最良の表記（辞書・学習。LLM を通さない軽い経路）を、左文脈つきで採点する
+        let items: Vec<(String, String)> = readings
+            .iter()
+            .map(|r| {
+                let surface = self
+                    .segment_candidates_inner(r, left_context, 1, true)
+                    .into_iter()
+                    .next()
+                    .map_or_else(|| r.clone(), |c| c.surface);
+                (r.clone(), surface)
+            })
+            .collect();
+        scorer.score(left_context, &items, eff.sync_budget)
     }
 
     fn fuzzy_candidates(
