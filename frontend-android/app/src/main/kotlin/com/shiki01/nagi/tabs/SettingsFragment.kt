@@ -16,6 +16,7 @@ import com.shiki01.nagi.FrontKeys
 import com.shiki01.nagi.FrontKind
 import com.shiki01.nagi.FrontSettingDef
 import com.shiki01.nagi.FrontSettings
+import com.shiki01.nagi.GlideIndexBuilder
 import com.shiki01.nagi.KeyboardPrefs
 import com.shiki01.nagi.LP_MATCH
 import com.shiki01.nagi.LP_WRAP
@@ -354,6 +355,7 @@ class SettingsFragment : Fragment() {
             }
             r.optJSONObject("snapshot")?.let { applySnapshot(it) }
             refreshCoreRow(def.key)
+            if (def.key == "input.glide" && value == true) GlideIndexBuilder.ensure(app)
             if (def.requiresRestart && r.optJSONArray("applied")?.length().let { it != null && it > 0 }) {
                 restartButton.visibility = View.VISIBLE
             }

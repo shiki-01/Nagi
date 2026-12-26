@@ -9,7 +9,7 @@ use std::os::raw::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString};
-use jni::sys::{jboolean, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 
 use nagi_ffi::NagiServerHandle;
@@ -76,27 +76,53 @@ fn handle_ref<'a>(handle: jlong) -> Option<&'a mut Handle> {
     }
 }
 
-/// サーバーを作る。失敗時は 0
+/// サーバーを作る。失敗時は 0（フラグなし。`nativeNewWithFlags` の `flags = 0` と同じ）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_shiki01_nagi_core_NagiCore_nativeNew(
+    env: JNIEnv,
+    class: JClass,
+    data_dir: JString,
+    user_dir: JString,
+    no_llm: jboolean,
+    memory_budget_mb: jlong,
+) -> jlong {
+    Java_com_shiki01_nagi_core_NagiCore_nativeNewWithFlags(
+        env,
+        class,
+        data_dir,
+        user_dir,
+        no_llm,
+        memory_budget_mb,
+        0,
+    )
+}
+
+/// サーバーを作る（`NAGI_FLAG_*` を指定できる版）。失敗時は 0。
+/// `flags` の `1`（`NAGI_FLAG_GLIDE_INDEX_FILE_ONLY`）はグライド索引をファイルだけから使う
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiki01_nagi_core_NagiCore_nativeNewWithFlags(
     mut env: JNIEnv,
     _class: JClass,
     data_dir: JString,
     user_dir: JString,
     no_llm: jboolean,
     memory_budget_mb: jlong,
+    flags: jint,
 ) -> jlong {
     let data = opt_string(&mut env, &data_dir);
     let user = opt_string(&mut env, &user_dir);
     let budget = u64::try_from(memory_budget_mb).unwrap_or(0);
+    // 負の値（最上位ビット）も未知のビットとして core 側が無視する
+    let flags = flags as u32;
     let ptr = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: 引数は NUL 終端の UTF-8 文字列または NULL
         unsafe {
-            nagi_ffi::nagi_server_new_with_budget(
+            nagi_ffi::nagi_server_new_with_flags(
                 data.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
                 user.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
                 i32::from(no_llm != 0),
                 budget,
+                flags,
             )
         }
     }))
@@ -105,6 +131,33 @@ pub extern "system" fn Java_com_shiki01_nagi_core_NagiCore_nativeNew(
         return 0;
     }
     Box::into_raw(Box::new(Handle { ptr, waker: None })) as jlong
+}
+
+/// 辞書から、グライド入力の索引ファイルを作る。成功なら null、失敗なら理由。
+/// 重い（約 2 秒・メモリのピークは数百 MB）ので、IME サービスのスレッドや UI スレッドでは呼ばない
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiki01_nagi_core_NagiCore_nativeBuildGlideIndex(
+    mut env: JNIEnv,
+    _class: JClass,
+    dict_path: JString,
+    out_path: JString,
+) -> jstring {
+    let (Some(d), Some(o)) = (
+        opt_string(&mut env, &dict_path),
+        opt_string(&mut env, &out_path),
+    ) else {
+        return env
+            .new_string("引数が不正です")
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    };
+    // SAFETY: 2 つとも NUL 終端の UTF-8 文字列
+    let out = unsafe { nagi_ffi::nagi_build_glide_index(d.as_ptr(), o.as_ptr()) };
+    if out.is_null() {
+        std::ptr::null_mut()
+    } else {
+        take_c_string(&mut env, out)
+    }
 }
 
 /// JSON-RPC の 1 行を処理して応答行（改行区切り）を返す

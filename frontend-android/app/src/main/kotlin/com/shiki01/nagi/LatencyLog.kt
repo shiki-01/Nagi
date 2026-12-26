@@ -24,6 +24,16 @@ internal object LatencyStats {
     fun formatMs(v: Double): String = String.format(Locale.ROOT, "%.1f ms", v)
 }
 
+/** 応答時間の統計に入れる要求。打鍵・変換の描画差分を返すものだけで、英字候補・設定取得などは入れない */
+internal object LatencyMethods {
+    private val TRACKED = setOf(
+        "insert_reading", "perform_action", "select_candidate", "reconvert",
+        "glide_input", "restore_session", "process_key",
+    )
+
+    fun isTracked(method: String): Boolean = method in TRACKED
+}
+
 /** コアの RPC 1 回あたりの所要時間（ミリ秒）の直近 [CAPACITY] 件。どのスレッドからでも使える */
 internal object LatencyLog {
     const val CAPACITY = 100

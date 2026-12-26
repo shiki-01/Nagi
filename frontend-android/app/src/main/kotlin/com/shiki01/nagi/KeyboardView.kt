@@ -37,7 +37,7 @@ internal interface KeyboardListener {
     /** グライド入力（なぞり入力）の軌跡を送る。[layoutId] は軌跡を取ったレイアウトの識別子 */
     fun onGlide(points: List<GlideGesture.Sample>, layoutId: String)
 
-    /** QWERTY の 1 文字（かなモードならローマ字としてコアへ、英数モードなら直接入力） */
+    /** QWERTY の 1 文字（かな・英字レイアウト。コア経由にするか直接入力にするかはサービスが `keep_preedit_on_english` 等で決める） */
     fun onLetter(text: String)
 
     fun onSpace()
@@ -119,7 +119,7 @@ internal interface KeyboardListener {
 
     /**
      * ガラケー式（toggle）の 1 打鍵。[previous] があれば直前に出した文字を消してから [text] を入れる。
-     * [viaCore] が true ならコアを通す（かな）。false ならアプリへ直接入れる
+     * [viaCore] が true ならコアを通す（かな、または `keep_preedit_on_english` が効く英字）。false ならアプリへ直接入れる
      */
     fun onCycleText(text: String, previous: String?, viaCore: Boolean)
 
@@ -1131,10 +1131,10 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         }
     }
 
-    /** 文字を送る。かなのレイアウトはコア（ローマ字変換）へ、それ以外はアプリへ直接入れる */
+    /** 文字を送る。かな・英字のレイアウトは [KeyboardListener.onLetter]（コア経由かアプリへ直接かはサービスが決める）、それ以外はアプリへ直接入れる */
     private fun sendText(text: String, l: LayoutModel) {
         when {
-            l.mode == LayoutMode.KANA -> listener.onLetter(text)
+            l.mode == LayoutMode.KANA || l.mode == LayoutMode.ALPHA -> listener.onLetter(text)
             NumberCompose.isNumberOrSymbol(l.mode) -> listener.onNumberText(text)
             else -> listener.onDirectText(text)
         }
@@ -1168,7 +1168,7 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         }
         if (upper) text = text.uppercase()
         toggleState = ToggleState(l.id, key.id, idx, now, text, upper)
-        listener.onCycleText(text, if (continuing) prev?.text else null, l.mode == LayoutMode.KANA)
+        listener.onCycleText(text, if (continuing) prev?.text else null, l.mode == LayoutMode.KANA || l.mode == LayoutMode.ALPHA)
     }
 
     private fun performAct(name: String, l: LayoutModel?) {

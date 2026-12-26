@@ -533,6 +533,7 @@ class NagiImeService : InputMethodService(), KeyboardListener {
             val items = if (r != null) SettingsSchema.parseItems(r) else emptyList()
             val on = items.firstOrNull { it.key == "input.glide" }?.value == true
             keyboard?.setGlideEnabled(on)
+            if (on) GlideIndexBuilder.ensure(this) // 索引が無ければバックグラウンドで作る（サービスのコアは作らない）
         }
     }
 
@@ -625,7 +626,7 @@ class NagiImeService : InputMethodService(), KeyboardListener {
 
     override fun onCycleText(text: String, previous: String?, viaCore: Boolean) {
         val n = previous?.let { it.codePointCount(0, it.length) } ?: 0
-        if (viaCore && kana) {
+        if (viaCore && this.viaCore()) {
             // 直前の文字をコアの backspace で消してから入れ直す（コアが使えなければアプリへ直接）
             for (i in 0 until n) engine.action("backspace") { r -> apply(r) { sendDelete() } }
             engine.insertText(text) { r -> apply(r) { currentInputConnection?.commitText(text, 1) } }

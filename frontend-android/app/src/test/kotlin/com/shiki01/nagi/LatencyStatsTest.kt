@@ -51,3 +51,19 @@ class LatencyStatsTest {
         assertNull(LatencyLog.summary())
     }
 }
+
+class LatencyMethodsTest {
+    @Test
+    fun keyAndConversionRequestsAreTracked() {
+        for (m in listOf("insert_reading", "perform_action", "select_candidate", "reconvert", "glide_input", "restore_session", "process_key")) {
+            org.junit.Assert.assertTrue(m, LatencyMethods.isTracked(m))
+        }
+    }
+
+    @Test
+    fun englishAndSettingsRequestsAreNotTracked() {
+        for (m in listOf("initialize", "english_suggest", "english_commit", "get_settings", "get_status", "get_key_table", "set_layout_geometry")) {
+            org.junit.Assert.assertFalse(m, LatencyMethods.isTracked(m))
+        }
+    }
+}

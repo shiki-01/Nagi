@@ -32,6 +32,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setUpWindow()
+        GlideIndexBuilder.ensureIfEnabled(this) // 辞書の取り込み後・アプリ更新後の索引の作り直し（バックグラウンド）
         current = MainTab.fromId(savedInstanceState?.getString(STATE_TAB)) ?: MainTab.DEFAULT
 
         val root = LinearLayout(this)

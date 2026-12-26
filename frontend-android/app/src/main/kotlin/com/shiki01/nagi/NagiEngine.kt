@@ -322,11 +322,13 @@ internal class NagiEngine(context: Context) {
         try {
             NagiCore.loadError?.let { throw IllegalStateException("ネイティブライブラリを読み込めません: $it") }
             DataInstaller.ensure(app)
-            val h = NagiCore.nativeNew(
+            val h = NagiCore.nativeNewWithFlags(
                 DataInstaller.dataDir(app).path,
                 DataInstaller.userDir(app).path,
                 !ModelStore.hasModel(app), // 変換モデルがあるときだけ LLM を有効にする（無ければ辞書 + Viterbi）
                 0L,
+                // グライド索引は IME サービスでは作らず、ファイル（GlideIndexBuilder が作る）だけから使う（H-84）
+                NagiCore.FLAG_GLIDE_INDEX_FILE_ONLY,
             )
             if (h == 0L) {
                 startError = "コアの初期化に失敗しました（nativeNew が 0 を返しました）"
@@ -398,7 +400,7 @@ internal class NagiEngine(context: Context) {
         rpcMethod = method
         val t0 = System.nanoTime()
         val out = NagiCore.nativeHandleLine(handle, line)
-        if (method != "initialize") LatencyLog.record((System.nanoTime() - t0) / 1_000_000.0)
+        if (LatencyMethods.isTracked(method)) LatencyLog.record((System.nanoTime() - t0) / 1_000_000.0)
         return parseLines(out, id)
     }
 

@@ -184,6 +184,7 @@ class UpdateActivity : Activity() {
                     } else {
                         messageBanner.show(summary, if (failed > 0) Tone.ERROR else Tone.SUCCESS)
                     }
+                    if (updated > 0) GlideIndexBuilder.ensureIfEnabled(this@UpdateActivity)
                     render()
                 }
             },

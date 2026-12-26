@@ -5,6 +5,9 @@ package com.shiki01.nagi.core
  * ハンドルは `nativeNew` が返す Long で、`nativeFree` で解放する。
  */
 internal object NagiCore {
+    /** `nativeNewWithFlags` の flags: グライド索引をファイル（`<data>/dict/nagi-glide.bin`）だけから使う（コアの `NAGI_FLAG_GLIDE_INDEX_FILE_ONLY`） */
+    const val FLAG_GLIDE_INDEX_FILE_ONLY = 1
+
     /** ネイティブライブラリの読み込みに失敗した理由（成功なら null）。設定画面に出して原因を追えるようにする */
     @Volatile
     var loadError: String? = null
@@ -20,6 +23,18 @@ internal object NagiCore {
 
     /** 失敗時は 0 */
     @JvmStatic external fun nativeNew(dataDir: String?, userDir: String?, noLlm: Boolean, memoryBudgetMb: Long): Long
+
+    /** [nativeNew] の `flags` 指定版（[FLAG_GLIDE_INDEX_FILE_ONLY] 等の OR）。失敗時は 0 */
+    @JvmStatic external fun nativeNewWithFlags(
+        dataDir: String?,
+        userDir: String?,
+        noLlm: Boolean,
+        memoryBudgetMb: Long,
+        flags: Int,
+    ): Long
+
+    /** 辞書から `nagi-glide.bin` を作る（重い。UI / IME のスレッドで呼ばない）。成功なら null、失敗なら理由 */
+    @JvmStatic external fun nativeBuildGlideIndex(dictPath: String, outPath: String): String?
 
     @JvmStatic external fun nativeHandleLine(handle: Long, line: String): String
 
