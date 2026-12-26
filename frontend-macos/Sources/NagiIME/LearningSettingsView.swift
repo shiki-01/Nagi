@@ -2,13 +2,14 @@
 import NagiClient
 import SwiftUI
 
-/// 学習と抑制語の画面のモデル。学習した語・入力内容は取得せず、件数と時刻だけを扱う。
+/// 学習と抑制語の画面のモデル。学習した語は、利用者が一覧を開いたときだけ取得する。
 @MainActor
 final class LearningModel: ObservableObject {
     @Published var state = LearningSettingsState()
     @Published private(set) var message: String?
 
     private let supervisor: EngineSupervisor
+    private let learnedPageSize: UInt32 = 50
 
     init(supervisor: EngineSupervisor) {
         self.supervisor = supervisor
@@ -26,6 +27,42 @@ final class LearningModel: ObservableObject {
             state.apply(suppressed: suppressed)
         } catch {
             message = StatusMessages.operationFailure("学習の状態を読み込む", error)
+        }
+    }
+
+    /// 学習済みの語の一覧を読み込む（`append` なら続きを足す）
+    func loadLearnedWords(append: Bool = false) {
+        let query = state.learnedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = append ? UInt32(state.learnedWords.count) : 0
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let r = try await self.supervisor.listLearnedWords(
+                    query: query.isEmpty ? nil : query, offset: offset, limit: self.learnedPageSize)
+                // 検索語が変わっていたら古い結果は捨てる
+                guard query == self.state.learnedQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                self.state.apply(learned: r, append: append)
+            } catch {
+                self.message = StatusMessages.operationFailure("学習済みの語を読み込む", error)
+            }
+        }
+    }
+
+    func closeLearnedWords() {
+        state.clearLearnedWords()
+    }
+
+    func forgetLearnedWord(_ item: LearnedWordItem) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.supervisor.forgetLearnedWord(reading: item.reading, surface: item.surface)
+                self.message = nil
+                self.loadLearnedWords()
+                await self.reload()
+            } catch {
+                self.message = StatusMessages.operationFailure("忘れさせる", error)
+            }
         }
     }
 
@@ -78,6 +115,7 @@ final class LearningModel: ObservableObject {
 struct LearningSettingsView: View {
     @ObservedObject var model: LearningModel
     @State private var confirmClear = false
+    @State private var showLearned = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -94,6 +132,33 @@ struct LearningSettingsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(4)
+            }
+            DisclosureGroup("学習済みの語を確認・削除", isExpanded: $showLearned) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("入力した内容が表示されます。周りに人がいないときに開いてください")
+                        .font(.caption).foregroundColor(.secondary)
+                    TextField("読み・表記で検索", text: $model.state.learnedQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.loadLearnedWords() }
+                    Text("\(model.state.learnedTotal) 件").font(.caption).foregroundColor(.secondary)
+                    List(model.state.learnedWords, id: \.id) { item in
+                        HStack {
+                            Text(item.reading).frame(width: 140, alignment: .leading)
+                            Text("→ \(item.surface)")
+                            Spacer()
+                            Text("\(item.count) 回").foregroundColor(.secondary)
+                            Button("削除") { model.forgetLearnedWord(item) }
+                        }
+                    }
+                    .frame(minHeight: 140)
+                    if model.state.learnedWords.count < model.state.learnedTotal {
+                        Button("さらに読み込む") { model.loadLearnedWords(append: true) }
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .onChange(of: showLearned) { open in
+                if open { model.loadLearnedWords() } else { model.closeLearnedWords() }
             }
             if let message = model.message {
                 Text(message).font(.caption).foregroundColor(.orange).textSelection(.enabled)
@@ -123,6 +188,10 @@ struct LearningSettingsView: View {
             Text("変換の学習履歴とアプリごとの入力モードの記憶が消えます。元に戻せません")
         }
     }
+}
+
+private extension LearnedWordItem {
+    var id: String { reading + "\u{1F}" + surface }
 }
 
 private extension SuppressedItem {

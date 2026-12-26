@@ -28,10 +28,15 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn server_in(user_dir: &Path) -> Server {
+    server_with_learner(user_dir, |_| {})
+}
+
+fn server_with_learner(user_dir: &Path, prepare: impl FnOnce(&mut Learner)) -> Server {
     let config_path = user_dir.join("config.toml");
     let config = Config::default();
     let learn_path = user_dir.join("learning.tsv");
-    let (learner, _) = Learner::load(&learn_path, LearnConfig::default()).unwrap();
+    let (mut learner, _) = Learner::load(&learn_path, LearnConfig::default()).unwrap();
+    prepare(&mut learner);
     let runtime = Runtime::new(
         SYSTEM,
         true,
@@ -91,7 +96,13 @@ fn status_entries(server: &mut Server) -> u64 {
 fn requires_initialize() {
     let dir = temp_dir("uninit");
     let mut s = server_in(&dir);
-    for m in ["list_user_dict", "export_user_dict", "get_learning_stats"] {
+    for m in [
+        "list_user_dict",
+        "export_user_dict",
+        "get_learning_stats",
+        "list_learned_words",
+        "forget_learned_word",
+    ] {
         let r = send(&mut s, m, json!({}));
         assert_eq!(r["error"]["code"], -32002, "{m}: {r}");
     }
@@ -266,5 +277,85 @@ fn learning_stats_counts_without_content() {
     assert_eq!(r["user_dict_entries"], 1);
     // 学習した語・表記はどこにも出ない
     assert!(!r.to_string().contains("講演"), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_and_forget_learned_words() {
+    let dir = temp_dir("learned");
+    let mut s = server_with_learner(&dir, |l| {
+        // 同じ (読み, 表記) を 2 つの文脈で記録 → 合算される
+        l.record("こうえん", "公園", 1, "conv", 100);
+        l.record("こうえん", "公園", 2, "conv", 300);
+        l.record("こうえん", "公園", 2, "conv", 300);
+        l.record("こうえん", "講演", 1, "conv", 200);
+        l.record("きしゃ", "記者", 1, "conv", 300);
+        l.record("abc", "ABC", 1, "conv", 50);
+    });
+    init(&mut s);
+
+    let r = ok(&mut s, "list_learned_words", json!({}));
+    assert_eq!(r["total"], 4);
+    let items = r["items"].as_array().unwrap();
+    // last_used 降順 → count 降順: 公園(300, 3回) → 記者(300, 1回) → 講演(200) → ABC(50)
+    let order: Vec<_> = items
+        .iter()
+        .map(|i| i["surface"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["公園", "記者", "講演", "ABC"]);
+    assert_eq!(items[0]["count"], 3);
+    assert_eq!(items[0]["last_used"], 300);
+    assert_eq!(items[0]["source"], "conv");
+
+    // 検索（読み・表記・大文字小文字無視）
+    let r = ok(&mut s, "list_learned_words", json!({"query": "こうえ"}));
+    assert_eq!(r["total"], 2);
+    let r = ok(&mut s, "list_learned_words", json!({"query": "AbC"}));
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["items"][0]["reading"], "abc");
+
+    // ページング: total は絞り込み後の総数のまま
+    let r = ok(
+        &mut s,
+        "list_learned_words",
+        json!({"offset": 1, "limit": 2}),
+    );
+    assert_eq!(r["total"], 4);
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["surface"], "記者");
+    let r = ok(&mut s, "list_learned_words", json!({"offset": 10}));
+    assert!(r["items"].as_array().unwrap().is_empty());
+    assert_eq!(r["total"], 4);
+
+    // 個別削除。統計の件数も減る
+    let r = ok(
+        &mut s,
+        "forget_learned_word",
+        json!({"reading": "こうえん", "surface": "公園"}),
+    );
+    assert_eq!(r["removed"], true);
+    let r = ok(&mut s, "list_learned_words", json!({}));
+    assert_eq!(r["total"], 3);
+    assert!(!r.to_string().contains("公園"), "{r}");
+    assert_eq!(
+        ok(&mut s, "get_learning_stats", json!({}))["learned_entries"],
+        3
+    );
+
+    // 存在しない語は removed=false。空の読み・表記は不正パラメータ
+    let r = ok(
+        &mut s,
+        "forget_learned_word",
+        json!({"reading": "ない", "surface": "無い"}),
+    );
+    assert_eq!(r["removed"], false);
+    for p in [
+        json!({"reading": "", "surface": "x"}),
+        json!({"reading": "x", "surface": ""}),
+    ] {
+        let r = send(&mut s, "forget_learned_word", p);
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

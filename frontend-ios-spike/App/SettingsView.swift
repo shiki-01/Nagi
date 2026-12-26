@@ -636,6 +636,30 @@ final class NagiSettingsModel: ObservableObject {
         clipboardNotice = "クリップボード履歴を削除しました"
     }
 
+    // MARK: - 学習済みの語の確認・個別削除
+
+    /// 学習済みの語を取得する（`completion` はメインスレッド。コアに繋がらなければ nil）
+    func listLearnedWords(
+        query: String, offset: Int, limit: Int,
+        completion: @escaping (ListLearnedWordsResult?) -> Void
+    ) {
+        coreQueue.async { [weak self] in
+            guard let self = self else { return }
+            let result = self.ensureSession().session?.listLearnedWords(
+                query: query.isEmpty ? nil : query, offset: UInt32(offset), limit: UInt32(limit))
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    /// 学習済みの語を 1 つ忘れさせる（`completion` はメインスレッド。成功なら true）
+    func forgetLearnedWord(reading: String, surface: String, completion: @escaping (Bool) -> Void) {
+        coreQueue.async { [weak self] in
+            guard let self = self else { return }
+            let ok = self.ensureSession().session?.forgetLearnedWord(reading: reading, surface: surface) != nil
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+
     // MARK: - 学習データの削除
 
     /// 学習データをすべて削除する。キーボード拡張がメモリ上に持つ学習データも消えるよう、
@@ -783,6 +807,9 @@ private struct NagiSettingSectionPage<Developer: View>: View {
                         }
                     }
                     if section.title == NagiSettingsModel.learningGroup {
+                        NavigationLink("学習済みの語を管理") {
+                            NagiLearnedWordsView(model: model)
+                        }
                         Button("学習データをすべて削除", role: .destructive) {
                             confirmingClear = true
                         }

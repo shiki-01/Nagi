@@ -6,6 +6,22 @@ public struct LearningSettingsState {
     public private(set) var stats: GetLearningStatsResult?
     public private(set) var suppressed: [SuppressedItem] = []
 
+    /// 学習済みの語の一覧（利用者が一覧を開いている間だけ保持する）
+    public private(set) var learnedWords: [LearnedWordItem] = []
+    public private(set) var learnedTotal = 0
+    public var learnedQuery = ""
+
+    public mutating func apply(learned result: ListLearnedWordsResult, append: Bool) {
+        learnedWords = append ? learnedWords + result.items : result.items
+        learnedTotal = Int(result.total)
+    }
+
+    /// 一覧を閉じたときに内容を捨てる
+    public mutating func clearLearnedWords() {
+        learnedWords = []
+        learnedTotal = 0
+    }
+
     /// 抑制語の追加フォームの入力
     public var newReading = ""
     public var newSurface = ""

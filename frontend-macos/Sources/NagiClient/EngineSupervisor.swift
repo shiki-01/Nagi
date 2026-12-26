@@ -531,6 +531,23 @@ public final class EngineSupervisor: @unchecked Sendable {
         try await connectedClient().request(RpcMethod.getLearningStats, params: EmptyParams())
     }
 
+    /// 学習済みの語の一覧（利用者が一覧を開いたときだけ呼ぶ。内容はログに出さない）
+    public func listLearnedWords(
+        query: String?, offset: UInt32?, limit: UInt32?
+    ) async throws -> ListLearnedWordsResult {
+        try await connectedClient().request(
+            RpcMethod.listLearnedWords,
+            params: ListLearnedWordsParams(query: query, offset: offset, limit: limit))
+    }
+
+    /// 学習済みの語を 1 つ忘れさせる。もともと無ければ `false`
+    public func forgetLearnedWord(reading: String, surface: String) async throws -> Bool {
+        let r: ForgetLearnedWordResult = try await connectedClient().request(
+            RpcMethod.forgetLearnedWord,
+            params: ForgetLearnedWordParams(reading: reading, surface: surface))
+        return r.removed
+    }
+
     public func listSuppressed() async throws -> ListSuppressedResult {
         try await connectedClient().request(RpcMethod.listSuppressed, params: EmptyParams())
     }

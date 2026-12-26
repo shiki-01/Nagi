@@ -1550,6 +1550,11 @@ impl Runtime {
         self.learner.lock().map_or(0, |l| l.len())
     }
 
+    /// 通常の学習の全行（学習済みの語の一覧用）
+    pub fn learn_rows(&self) -> Vec<nagi_learn::Row> {
+        self.learner.lock().map(|l| l.rows()).unwrap_or_default()
+    }
+
     /// 学習データの全行（バックアップの適用前の退避用）。`(通常の学習, 次語の学習)`
     pub fn learn_snapshot(&self) -> (Vec<nagi_learn::Row>, Vec<nagi_learn::NextRow>) {
         let rows = self.learner.lock().map(|l| l.rows()).unwrap_or_default();

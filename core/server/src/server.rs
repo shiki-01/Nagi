@@ -642,6 +642,21 @@ impl Server {
                 dir.as_deref().and_then(std::path::Path::parent),
             ));
         }
+        if req.method == names::LIST_LEARNED_WORDS {
+            let p: nagi_protocol::userdict::ListLearnedWordsParams = params_or_default(req)?;
+            return to_value(tools::list_learned(&self.runtime.learn_rows(), &p));
+        }
+        if req.method == names::FORGET_LEARNED_WORD {
+            let p: nagi_protocol::userdict::ForgetLearnedWordParams = params(req)?;
+            if p.reading.is_empty() || p.surface.is_empty() {
+                return Err(ErrorObject::new(
+                    error_code::INVALID_PARAMS,
+                    "reading と surface は必須です",
+                ));
+            }
+            let removed = self.runtime.learn_forget(&p.reading, &p.surface);
+            return to_value(nagi_protocol::userdict::ForgetLearnedWordResult { removed });
+        }
         let Some(dir) = dir else {
             return Err(ErrorObject::new(
                 error_code::ENGINE_FAILURE,

@@ -24,10 +24,10 @@ use nagi_dict::{
 use nagi_protocol::methods::{ImportSkipReason, UserDictFormat};
 use nagi_protocol::userdict::{
     AddUserDictEntryParams, AddUserDictEntryResult, ExportUserDictResult, GetLearningStatsResult,
-    ListUserDictParams, ListUserDictResult, MergeSkippedLine, MergeUserDictParams,
-    MergeUserDictResult, RemoveUserDictEntriesParams, RemoveUserDictEntriesResult,
-    UpdateUserDictEntryParams, UserDictDuplicate, UserDictEntry, UserDictKey, UserDictListItem,
-    UserDictSort,
+    LearnedWordItem, ListLearnedWordsParams, ListLearnedWordsResult, ListUserDictParams,
+    ListUserDictResult, MergeSkippedLine, MergeUserDictParams, MergeUserDictResult,
+    RemoveUserDictEntriesParams, RemoveUserDictEntriesResult, UpdateUserDictEntryParams,
+    UserDictDuplicate, UserDictEntry, UserDictKey, UserDictListItem, UserDictSort,
 };
 use std::path::{Path, PathBuf};
 
@@ -84,6 +84,8 @@ pub fn is_userdict_method(method: &str) -> bool {
         names::EXPORT_USER_DICT,
         names::MERGE_USER_DICT,
         names::GET_LEARNING_STATS,
+        names::LIST_LEARNED_WORDS,
+        names::FORGET_LEARNED_WORD,
     ]
     .contains(&method)
 }
@@ -743,6 +745,63 @@ pub fn learning_stats(
         user_dict_entries: user_dict_entries as u32,
         suppressed_entries: suppressed_entries as u32,
         last_saved_unix,
+    }
+}
+
+/// 学習済みの語の一覧。`(読み, 表記)` ごとに文脈の行を合算し（回数は飽和加算・最終使用は最大・
+/// 出所は最終使用が最新の行）、検索で絞り込んで最終使用の新しい順に並べ、`offset`/`limit` で切る。
+/// 読み・表記の内容はログにもエラーにも出さない
+pub fn list_learned(
+    rows: &[nagi_learn::Row],
+    p: &ListLearnedWordsParams,
+) -> ListLearnedWordsResult {
+    use std::collections::BTreeMap;
+    let mut merged: BTreeMap<(&str, &str), (u32, u64, &str)> = BTreeMap::new();
+    for r in rows {
+        let e = merged
+            .entry((&r.reading, &r.surface))
+            .or_insert((0, 0, &r.source));
+        e.0 = e.0.saturating_add(r.count);
+        if r.last_used >= e.1 {
+            e.1 = r.last_used;
+            e.2 = &r.source;
+        }
+    }
+    let query = p
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_lowercase);
+    let mut items: Vec<LearnedWordItem> = merged
+        .into_iter()
+        .filter(|((reading, surface), _)| {
+            query.as_deref().is_none_or(|q| {
+                reading.to_lowercase().contains(q) || surface.to_lowercase().contains(q)
+            })
+        })
+        .map(
+            |((reading, surface), (count, last_used, source))| LearnedWordItem {
+                reading: reading.to_owned(),
+                surface: surface.to_owned(),
+                count,
+                last_used: u32::try_from(last_used).unwrap_or(u32::MAX),
+                source: source.to_owned(),
+            },
+        )
+        .collect();
+    // BTreeMap の走査順が (reading, surface) 昇順なので、安定ソートで残りの同順位はその順になる
+    items.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| b.count.cmp(&a.count))
+    });
+    let total = items.len() as u32;
+    let offset = p.offset.unwrap_or(0) as usize;
+    let limit = p.limit.unwrap_or(100).min(500) as usize;
+    ListLearnedWordsResult {
+        items: items.into_iter().skip(offset).take(limit).collect(),
+        total,
     }
 }
 

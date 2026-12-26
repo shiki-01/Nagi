@@ -282,6 +282,16 @@ final class NagiSession {
         request("reload_config", EmptyResult())
     }
 
+    /// 学習済みの語の一覧（利用者が一覧を開いたときだけ呼ぶ。内容はログに出さない）
+    func listLearnedWords(query: String?, offset: UInt32?, limit: UInt32?) -> ListLearnedWordsResult? {
+        request("list_learned_words", ListLearnedWordsParams(query: query, offset: offset, limit: limit))
+    }
+
+    /// 学習済みの語を 1 つ忘れさせる。コアに繋がらない・拒否されたときは nil
+    func forgetLearnedWord(reading: String, surface: String) -> ForgetLearnedWordResult? {
+        request("forget_learned_word", ForgetLearnedWordParams(reading: reading, surface: surface))
+    }
+
     /// 学習データをすべて削除する
     func clearLearning() -> EmptyResult? {
         request("clear_learning", SessionParams(session_id: sessionId))

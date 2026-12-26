@@ -3,6 +3,7 @@
 //! - `list_user_dict` / `add_user_dict_entry` / `update_user_dict_entry` / `remove_user_dict_entries`
 //! - `export_user_dict`（Mozc TSV）/ `merge_user_dict`（取り込み。重複の扱いを選べる）
 //! - `get_learning_stats`（学習データの件数・最終保存。入力内容は含まない）
+//! - `list_learned_words` / `forget_learned_word`（学習済みの語の確認と個別削除。利用者が明示的に開いたときだけ呼ぶ）
 //!
 //! 既存の `import_user_dict`（`methods` の型）は変えず、新しい型だけを足す（加算的な変更）。
 //! 抑制語は既存の `suppress_candidate` / `unsuppress_candidate` / `list_suppressed` を使う。
@@ -27,6 +28,10 @@ pub mod names {
     pub const MERGE_USER_DICT: &str = "merge_user_dict";
     /// `get_learning_stats` メソッド（学習データの統計）
     pub const GET_LEARNING_STATS: &str = "get_learning_stats";
+    /// `list_learned_words` メソッド（学習済みの語の一覧。検索・ページング）
+    pub const LIST_LEARNED_WORDS: &str = "list_learned_words";
+    /// `forget_learned_word` メソッド（学習済みの語 1 つを忘れさせる）
+    pub const FORGET_LEARNED_WORD: &str = "forget_learned_word";
 }
 
 /// ユーザー辞書の 1 語（Mozc TSV の 1 行）
@@ -257,4 +262,63 @@ pub struct GetLearningStatsResult {
     /// 学習ファイルを最後に保存した時刻（UNIX 秒。まだ保存されていなければ省略）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_saved_unix: Option<u32>,
+}
+
+/// `list_learned_words` の要求パラメータ（すべて省略可）
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListLearnedWordsParams {
+    /// 検索語（読み・表記に部分一致。大文字小文字を区別しない）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// 何件目から返すか（既定 0）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    /// 最大件数（既定 100、上限 500）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// 学習済みの語 1 つ（読みと表記の組。文脈ごとの行は合算）
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnedWordItem {
+    /// 読み
+    pub reading: String,
+    /// 表記
+    pub surface: String,
+    /// 確定回数（文脈をまたいで合算）
+    pub count: u32,
+    /// 最後に使った時刻（UNIX 秒）
+    pub last_used: u32,
+    /// 学習の出所
+    pub source: String,
+}
+
+/// `list_learned_words` の応答。並び順は最終使用の新しい順
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListLearnedWordsResult {
+    /// 該当した語（`offset` から `limit` 件）
+    pub items: Vec<LearnedWordItem>,
+    /// 検索で絞り込んだ後の総数
+    pub total: u32,
+}
+
+/// `forget_learned_word` の要求パラメータ
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetLearnedWordParams {
+    /// 読み
+    pub reading: String,
+    /// 表記
+    pub surface: String,
+}
+
+/// `forget_learned_word` の応答
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetLearnedWordResult {
+    /// 学習済みの語を消したか（もともと無ければ `false`）
+    pub removed: bool,
 }

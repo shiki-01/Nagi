@@ -446,7 +446,7 @@
   function renderLearning(ui) {
     var el = ui.el;
     var refs = {};
-    var state = { stats: null, suppressed: null };
+    var state = { stats: null, suppressed: null, learned: [], learnedTotal: 0 };
 
     function fmtCount(n) { return String(n) + " 件"; }
 
@@ -510,6 +510,53 @@
           return loadStats();
         }, function (e) { ui.toast(e.message, true); });
       });
+    }
+
+    // ---- 学習済みの語（覗き見への配慮で、利用者が開いたときだけ読み込む） ----
+    var LEARNED_PAGE = 50;
+    function loadLearned(append) {
+      var offset = append ? state.learned.length : 0;
+      var query = refs.lwQuery.value.trim();
+      return ui.api("/api/learning/list", { query: query, offset: offset, limit: LEARNED_PAGE }).then(function (r) {
+        if (query !== refs.lwQuery.value.trim()) return; // 古い検索結果は捨てる
+        state.learned = append ? state.learned.concat(r.items) : r.items;
+        state.learnedTotal = r.total;
+        drawLearned();
+      }, function (e) { ui.toast(e.message, true); });
+    }
+    function drawLearned() {
+      var items = state.learned;
+      refs.lwMeta.textContent = state.learnedTotal + " 件";
+      refs.lwList.textContent = "";
+      if (items.length === 0) {
+        refs.lwList.appendChild(el("p", { "class": "ud-empty", text: refs.lwQuery.value.trim() ? "該当する語はありません。" : "学習した語はありません。" }));
+      }
+      items.forEach(function (it) {
+        var rm = ui.button("削除", "quiet sm", null, function () {
+          rm.disabled = true;
+          ui.api("/api/learning/forget", { reading: it.reading, surface: it.surface }).then(function () {
+            ui.toast("忘れさせました", false);
+            return Promise.all([loadLearned(false), loadStats()]);
+          }, function (e) { rm.disabled = false; ui.toast(e.message, true); });
+        });
+        rm.setAttribute("aria-label", "削除: " + it.reading + " " + it.surface);
+        refs.lwList.appendChild(el("div", { "class": "ud-row" }, [
+          el("div", { "class": "ud-main" }, [el("div", { "class": "ud-line" }, [
+            el("span", { "class": "ud-word", text: it.surface }),
+            el("span", { "class": "ud-reading", text: it.reading + " ・ " + it.count + " 回 ・ " + formatTime(it.last_used) })
+          ])]),
+          el("div", { "class": "ud-actions" }, [rm])
+        ]));
+      });
+      refs.lwMore.hidden = items.length >= state.learnedTotal;
+    }
+    function toggleLearned() {
+      var open = refs.lwBody.hidden;
+      refs.lwBody.hidden = !open;
+      refs.lwToggle.textContent = open ? "一覧を隠す" : "一覧を表示";
+      refs.lwToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) { loadLearned(false); refs.lwQuery.focus(); }
+      else { state.learned = []; refs.lwList.textContent = ""; } // 隠したら画面からも消す
     }
 
     // ---- 抑制語 ----
@@ -582,10 +629,33 @@
       learningRow(),
       refs.stats,
       el("div", { "class": "card-pad stack" }, [
-        el("p", { "class": "muted small", text: "ここに出るのは件数と時刻だけです。学習した語や入力した内容は表示しません。" }),
+        el("p", { "class": "muted small", text: "ここに出るのは件数と時刻だけです。学習した語は、下の「学習済みの語を確認・削除」を開いたときだけ表示します。" }),
         el("div", { "class": "buttons" }, [clear])
       ])
     ]);
+
+    refs.lwQuery = textInput(ui, "ud-lw-query", "", "読み・表記で検索");
+    refs.lwQuery.type = "search";
+    var lwTimer = null;
+    refs.lwQuery.addEventListener("input", function () {
+      clearTimeout(lwTimer);
+      lwTimer = setTimeout(function () { loadLearned(false); }, 250);
+    });
+    refs.lwMeta = el("span", { "class": "muted small" });
+    refs.lwList = el("div", { "class": "ud-listbody" });
+    refs.lwMore = ui.button("さらに読み込む", "quiet", null, function () { loadLearned(true); });
+    refs.lwMore.hidden = true;
+    refs.lwBody = el("div", { "class": "stack" }, [refs.lwQuery, refs.lwMeta, refs.lwList, refs.lwMore]);
+    refs.lwBody.hidden = true;
+    refs.lwToggle = ui.button("一覧を表示", "", "eye", toggleLearned);
+    refs.lwToggle.setAttribute("aria-expanded", "false");
+    var learnedSection = ui.section("学習済みの語を確認・削除", "", ui.card([
+      el("div", { "class": "card-pad stack" }, [
+        el("p", { "class": "muted", text: "学習した語（読み・表記・回数）を確認し、不要なものを個別に忘れさせます。入力した内容が画面に出るため、周りに人がいないときに開いてください。" }),
+        el("div", { "class": "buttons" }, [refs.lwToggle]),
+        refs.lwBody
+      ])
+    ]));
 
     var supReading = textInput(ui, "ud-sup-reading", "", "例: こうえん");
     var supSurface = textInput(ui, "ud-sup-surface", "", "例: 講演");
@@ -616,6 +686,7 @@
     var out = ui.frag([
       ui.hero("学習と抑制語", "変換の学習データと、候補に出したくない語を管理します。"),
       ui.section("学習", "", learnCard),
+      learnedSection,
       supSection,
       ui.section("曖昧入力（もしかして候補）", "", fuzzyCard)
     ]);

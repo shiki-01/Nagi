@@ -784,6 +784,29 @@ public struct FloatRange: Codable {
 	}
 }
 
+/// `forget_learned_word` の要求パラメータ
+public struct ForgetLearnedWordParams: Codable {
+	/// 読み
+	public let reading: String
+	/// 表記
+	public let surface: String
+
+	public init(reading: String, surface: String) {
+		self.reading = reading
+		self.surface = surface
+	}
+}
+
+/// `forget_learned_word` の応答
+public struct ForgetLearnedWordResult: Codable {
+	/// 学習済みの語を消したか（もともと無ければ `false`）
+	public let removed: Bool
+
+	public init(removed: Bool) {
+		self.removed = removed
+	}
+}
+
 /// 曖昧入力の「もしかして」候補の採用状況（補正の種類ごと）
 public struct FuzzyStatsItem: Codable {
 	/// 補正の種類（`voicing` / `substitute` / `transpose` / `insert` / `delete` / `mixed`）
@@ -1354,6 +1377,28 @@ public struct LayoutKey: Codable {
 	}
 }
 
+/// 学習済みの語 1 つ（読みと表記の組。文脈ごとの行は合算）
+public struct LearnedWordItem: Codable {
+	/// 読み
+	public let reading: String
+	/// 表記
+	public let surface: String
+	/// 確定回数（文脈をまたいで合算）
+	public let count: UInt32
+	/// 最後に使った時刻（UNIX 秒）
+	public let last_used: UInt32
+	/// 学習の出所
+	public let source: String
+
+	public init(reading: String, surface: String, count: UInt32, last_used: UInt32, source: String) {
+		self.reading = reading
+		self.surface = surface
+		self.count = count
+		self.last_used = last_used
+		self.source = source
+	}
+}
+
 /// `list_backups` の応答
 public struct ListBackupsResult: Codable {
 	/// 新しい順
@@ -1367,6 +1412,35 @@ public struct ListBackupsResult: Codable {
 		self.backups = backups
 		self.dir = dir
 		self.keep = keep
+	}
+}
+
+/// `list_learned_words` の要求パラメータ（すべて省略可）
+public struct ListLearnedWordsParams: Codable {
+	/// 検索語（読み・表記に部分一致。大文字小文字を区別しない）
+	public let query: String?
+	/// 何件目から返すか（既定 0）
+	public let offset: UInt32?
+	/// 最大件数（既定 100、上限 500）
+	public let limit: UInt32?
+
+	public init(query: String?, offset: UInt32?, limit: UInt32?) {
+		self.query = query
+		self.offset = offset
+		self.limit = limit
+	}
+}
+
+/// `list_learned_words` の応答。並び順は最終使用の新しい順
+public struct ListLearnedWordsResult: Codable {
+	/// 該当した語（`offset` から `limit` 件）
+	public let items: [LearnedWordItem]
+	/// 検索で絞り込んだ後の総数
+	public let total: UInt32
+
+	public init(items: [LearnedWordItem], total: UInt32) {
+		self.items = items
+		self.total = total
 	}
 }
 

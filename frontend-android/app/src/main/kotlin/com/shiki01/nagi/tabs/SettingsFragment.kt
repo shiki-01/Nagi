@@ -290,7 +290,11 @@ class SettingsFragment : Fragment() {
         val ctx = requireContext()
         if (def.kind != FrontKind.ACTION) return front.build(def, layouts)
         return when (def.key) {
-            FrontKeys.LEARNING_CLEAR -> ctx.actionRow(def.label, def.description, danger = true) { confirmClearLearning() }
+            FrontKeys.LEARNING_CLEAR -> LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ctx.actionRow("学習済みの語を管理", "確認して 1 語ずつ削除します") { ctx.showLearnedWordsDialog() })
+                addView(ctx.actionRow(def.label, def.description, danger = true) { confirmClearLearning() })
+            }
             FrontKeys.CLIPBOARD_CLEAR -> ctx.actionRow(def.label, def.description, danger = true) { confirmClearClipboard() }
             FrontKeys.UPDATE_OPEN -> ctx.navRow(def.label, def.description) {
                 startActivity(Intent(ctx, UpdateActivity::class.java))

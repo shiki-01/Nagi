@@ -1,8 +1,8 @@
-//! ユーザー辞書・学習・抑制語の管理 API（`/api/userdict/*`・`/api/learning/stats`・`/api/suppressed/*`。
+//! ユーザー辞書・学習・抑制語の管理 API（`/api/userdict/*`・`/api/learning/{stats,list,forget}`・`/api/suppressed/*`。
 //! すべて POST・JSON）。
 //!
 //! 検査（Host / Origin / トークン / メソッド / Content-Type / 本文の大きさ）は `http::App::handle` と
-//! `App::api` が済ませている。ここでは本文を型に読み、**固定の 10 メソッドだけ**をコアへ中継する
+//! `App::api` が済ませている。ここでは本文を型に読み、**固定の 12 メソッドだけ**をコアへ中継する
 //! （クライアントが任意の JSON-RPC メソッドを呼べないようにする）。読みの検証・重複の判定・保存・
 //! 辞書への反映はすべてコア（`imserver`）が行い、ここには持たない。
 //! 読み・表記・コメントはログにも応答のエラーにも出さない（コアのエラーメッセージも内容を含まない）。
@@ -11,8 +11,8 @@ use super::{Response, backend_error};
 use crate::backend::SettingsBackend;
 use nagi_protocol::methods::{SuppressCandidateParams, method};
 use nagi_protocol::userdict::{
-    AddUserDictEntryParams, ListUserDictParams, MergeUserDictParams, RemoveUserDictEntriesParams,
-    UpdateUserDictEntryParams, names,
+    AddUserDictEntryParams, ForgetLearnedWordParams, ListLearnedWordsParams, ListUserDictParams,
+    MergeUserDictParams, RemoveUserDictEntriesParams, UpdateUserDictEntryParams, names,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -38,7 +38,10 @@ pub fn max_body_for(path: &str) -> usize {
 pub fn is_userdict_path(path: &str) -> bool {
     path.starts_with("/api/userdict/")
         || path.starts_with("/api/suppressed/")
-        || path == "/api/learning/stats"
+        || matches!(
+            path,
+            "/api/learning/stats" | "/api/learning/list" | "/api/learning/forget"
+        )
 }
 
 /// 本文を型に読む（空の本文は `{}` として読む。読めなければ `None`）
@@ -100,6 +103,12 @@ pub fn handle<B: SettingsBackend>(backend: &mut B, path: &str, body: &[u8]) -> R
         },
         "/api/userdict/export" => relay(backend, names::EXPORT_USER_DICT, &json!({})),
         "/api/learning/stats" => relay(backend, names::GET_LEARNING_STATS, &json!({})),
+        "/api/learning/list" => {
+            typed::<B, ListLearnedWordsParams>(backend, names::LIST_LEARNED_WORDS, body)
+        }
+        "/api/learning/forget" => {
+            typed::<B, ForgetLearnedWordParams>(backend, names::FORGET_LEARNED_WORD, body)
+        }
         "/api/suppressed/list" => relay(backend, method::LIST_SUPPRESSED, &json!({})),
         "/api/suppressed/add" => {
             typed::<B, SuppressCandidateParams>(backend, method::SUPPRESS_CANDIDATE, body)
@@ -239,6 +248,17 @@ mod tests {
             ),
             ("/api/userdict/export", "", "export_user_dict"),
             ("/api/learning/stats", "", "get_learning_stats"),
+            ("/api/learning/list", "", "list_learned_words"),
+            (
+                "/api/learning/list",
+                r#"{"query":"こう","offset":10,"limit":50}"#,
+                "list_learned_words",
+            ),
+            (
+                "/api/learning/forget",
+                r#"{"reading":"こうえん","surface":"講演"}"#,
+                "forget_learned_word",
+            ),
             ("/api/suppressed/list", "", "list_suppressed"),
             (
                 "/api/suppressed/add",
@@ -259,6 +279,16 @@ mod tests {
             assert_eq!(log.len(), 1, "{path}");
             assert_eq!(log[0].0, rpc, "{path}");
         }
+    }
+
+    #[test]
+    fn learning_forget_requires_typed_body() {
+        let (mut app, log) = make_app(Ok(json!({})));
+        for body in ["", r#"{"reading":"あ"}"#, r#"{"reading":1,"surface":"x"}"#] {
+            let r = app.handle(&request("/api/learning/forget", body), Instant::now());
+            assert_eq!(r.status, 400, "{body}");
+        }
+        assert!(log.borrow().is_empty());
     }
 
     #[test]

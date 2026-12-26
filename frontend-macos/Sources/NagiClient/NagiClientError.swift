@@ -61,6 +61,8 @@ public enum RpcMethod {
     public static let removeUserDictEntries = "remove_user_dict_entries"
     public static let exportUserDict = "export_user_dict"
     public static let getLearningStats = "get_learning_stats"
+    public static let listLearnedWords = "list_learned_words"
+    public static let forgetLearnedWord = "forget_learned_word"
     public static let listSuppressed = "list_suppressed"
     public static let suppressCandidate = "suppress_candidate"
     public static let unsuppressCandidate = "unsuppress_candidate"
