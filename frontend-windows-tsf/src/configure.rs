@@ -29,7 +29,10 @@ pub(crate) fn show() -> Result<()> {
             if langbar::open_settings_gui_from_module("configure") {
                 Ok(())
             } else {
-                crate::tsf_log::log("menu", "configure failed (no settings exe)");
+                crate::tsf_log::log(
+                    "menu",
+                    "configure failed (no settings exe or launch failed; see [menu] open failed)",
+                );
                 Err(E_FAIL.into())
             }
         },

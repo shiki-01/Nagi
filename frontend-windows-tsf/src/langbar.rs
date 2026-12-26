@@ -458,8 +458,8 @@ fn make_icon(rgba: &[u8], size: i32) -> Result<HICON> {
 }
 
 /// `ShellExecuteW("open")` で `file` を開く。戻り値が 32 以下なら失敗で、`[menu] open failed` を
-/// tsf.log に残す（パスは出すが入力内容は出さない）。開けなくても入力には影響しないので呼び出し元へは返さない
-fn shell_open(kind: &str, file: PCWSTR, parameters: PCWSTR) {
+/// tsf.log に残す（パスは出すが入力内容は出さない）。起動できたかを返す（多くの呼び出し元は入力に影響しないので無視する）
+fn shell_open(kind: &str, file: PCWSTR, parameters: PCWSTR) -> bool {
     let result = unsafe {
         ShellExecuteW(
             None,
@@ -474,6 +474,7 @@ fn shell_open(kind: &str, file: PCWSTR, parameters: PCWSTR) {
     if code <= 32 {
         crate::tsf_log::log("menu", &format!("open failed kind={kind} code={code}"));
     }
+    code > 32
 }
 
 /// 設定ファイルをメモ帳で開く（`.toml` に関連付けが無くても開けるようメモ帳を明示する）。
@@ -484,14 +485,14 @@ pub fn open_in_notepad(kind: &str, path: &Path) {
 }
 
 /// 設定画面（`nagi-settings.exe`）を起動する。画面はローカルの Web ページで、実行ファイルが既定のブラウザで開く
-pub fn run_settings_gui(kind: &str, exe: &Path) {
+pub fn run_settings_gui(kind: &str, exe: &Path) -> bool {
     let file = wide(&exe.display().to_string());
-    shell_open(kind, PCWSTR(file.as_ptr()), PCWSTR::null());
+    shell_open(kind, PCWSTR(file.as_ptr()), PCWSTR::null())
 }
 
 /// DLL と同じディレクトリの `nagi-settings.exe` で設定画面を開く。エンジン・スレッドマネージャに
 /// 依存しない（未アクティブの COM オブジェクトからも呼べる。`ITfFnConfigure::Show` 用）。
-/// 実行ファイルが無ければ `false`
+/// 実行ファイルが無い、または起動に失敗したら `false`
 pub fn open_settings_gui_from_module(kind: &str) -> bool {
     let Some(exe) = crate::dll::module_directory().map(|d| d.join(status::SETTINGS_GUI_EXE)) else {
         return false;
@@ -499,8 +500,7 @@ pub fn open_settings_gui_from_module(kind: &str) -> bool {
     if !exe.exists() {
         return false;
     }
-    run_settings_gui(kind, &exe);
-    true
+    run_settings_gui(kind, &exe)
 }
 
 /// 設定画面を、選択した単語を入れたユーザー辞書の「単語を追加」で開く（`--register-word`）

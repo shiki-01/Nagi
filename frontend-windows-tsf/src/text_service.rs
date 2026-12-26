@@ -51,10 +51,11 @@ use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
     ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
     ITfDocumentMgr, ITfEditRecord, ITfFnConfigure, ITfFnConfigure_Impl, ITfFunction_Impl,
-    ITfFunctionProvider, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfRange,
-    ITfSource, ITfSourceSingle, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor_Impl,
-    ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, ITfUIElement, ITfUIElementMgr, TF_ANCHOR_END, TF_ANCHOR_START,
+    ITfFunctionProvider, ITfFunctionProvider_Impl, ITfKeyEventSink, ITfKeyEventSink_Impl,
+    ITfKeystrokeMgr, ITfRange, ITfSource, ITfSourceSingle, ITfTextEditSink, ITfTextEditSink_Impl,
+    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, ITfUIElement, ITfUIElementMgr,
+    TF_ANCHOR_END, TF_ANCHOR_START,
 };
 use windows::core::{BOOL, BSTR, GUID, IUnknown, Interface, Ref, Result, implement};
 
@@ -922,7 +923,9 @@ impl Core {
         };
         match command {
             MenuCommand::SetMode(_) => {}
-            MenuCommand::OpenSettingsGui => langbar::run_settings_gui(kind, path),
+            MenuCommand::OpenSettingsGui => {
+                langbar::run_settings_gui(kind, path);
+            }
             MenuCommand::OpenSettings => langbar::open_in_notepad(kind, path),
             MenuCommand::OpenSettingsFolder
             | MenuCommand::OpenUserDictFolder
@@ -1965,7 +1968,12 @@ fn ctx_ref<'a>(pic: &'a Ref<'_, ITfContext>) -> Option<&'a ITfContext> {
 }
 
 /// 入力方式本体（`ITfTextInputProcessorEx` + 表示属性の提供者）
-#[implement(ITfTextInputProcessorEx, ITfDisplayAttributeProvider, ITfFnConfigure)]
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfDisplayAttributeProvider,
+    ITfFnConfigure,
+    ITfFunctionProvider
+)]
 pub struct TextService {
     /// `Activate` から `Deactivate` の間だけ存在する
     core: RefCell<Option<Rc<Core>>>,
@@ -2052,6 +2060,27 @@ impl ITfFunction_Impl for TextService_Impl {
 impl ITfFnConfigure_Impl for TextService_Impl {
     fn Show(&self, _hwndparent: HWND, _langid: u16, _rguidprofile: *const GUID) -> Result<()> {
         crate::configure::show()
+    }
+}
+
+/// 言語のオプション（設定アプリ）は TIP を `CoCreateInstance` して `ITfFunctionProvider::GetFunction` でも
+/// `ITfFnConfigure` を探す。未アクティブでも `core` を借用だけして（取れなければ `None` 扱い）返す
+impl ITfFunctionProvider_Impl for TextService_Impl {
+    fn GetType(&self) -> Result<GUID> {
+        Ok(crate::guids::CLSID_NAGI_TEXT_SERVICE)
+    }
+
+    fn GetDescription(&self) -> Result<BSTR> {
+        Ok(BSTR::from(crate::guids::PROFILE_DESCRIPTION))
+    }
+
+    fn GetFunction(&self, rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
+        let core = self
+            .core
+            .try_borrow()
+            .ok()
+            .and_then(|c| c.as_ref().map(Rc::downgrade));
+        crate::reconversion::function_for(core.as_ref(), rguid, riid)
     }
 }
 

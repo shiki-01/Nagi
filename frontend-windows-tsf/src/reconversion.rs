@@ -236,23 +236,41 @@ impl ITfFunctionProvider_Impl for FunctionProvider_Impl {
         Ok(BSTR::from(PROFILE_DESCRIPTION))
     }
 
-    fn GetFunction(&self, _rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
-        if riid.is_null() {
-            return Err(E_POINTER.into());
-        }
-        let wanted = unsafe { *riid };
-        // 言語のオプション（設定アプリ）の「オプション」。GUID_NULL / IID_ITfFnConfigure で問い合わせられる
-        if wanted == ITfFnConfigure::IID {
-            let function: ITfFnConfigure = crate::configure::ConfigureFunction.into();
-            return function.cast();
-        }
-        if wanted == ITfFnReconversion::IID || wanted == ITfFunction::IID {
-            let function: ITfFnReconversion = Reconversion {
-                core: self.core.clone(),
-            }
-            .into();
-            return function.cast();
-        }
-        Err(E_NOINTERFACE.into())
+    fn GetFunction(&self, rguid: *const GUID, riid: *const GUID) -> Result<IUnknown> {
+        function_for(Some(&self.core), rguid, riid)
     }
+}
+
+/// `ITfFunctionProvider::GetFunction` の共通実装（`FunctionProvider` と、未アクティブの `TextService` 本体）。
+/// `core` が `None`（`Activate` 前）のときは設定画面（`ITfFnConfigure`）だけ返し、再変換は `E_NOINTERFACE`
+pub(crate) fn function_for(
+    core: Option<&Weak<Core>>,
+    rguid: *const GUID,
+    riid: *const GUID,
+) -> Result<IUnknown> {
+    if riid.is_null() {
+        return Err(E_POINTER.into());
+    }
+    let wanted = unsafe { *riid };
+    // 言語のオプション（設定アプリ）の「オプション」。GUID_NULL（または自身の GUID）/ IID_ITfFnConfigure で問い合わせられる
+    if wanted == ITfFnConfigure::IID {
+        let group = if rguid.is_null() {
+            GUID::zeroed()
+        } else {
+            unsafe { *rguid }
+        };
+        if group != GUID::zeroed() && group != CLSID_NAGI_TEXT_SERVICE {
+            return Err(E_NOINTERFACE.into());
+        }
+        let function: ITfFnConfigure = crate::configure::ConfigureFunction.into();
+        return function.cast();
+    }
+    if wanted == ITfFnReconversion::IID || wanted == ITfFunction::IID {
+        let Some(core) = core else {
+            return Err(E_NOINTERFACE.into());
+        };
+        let function: ITfFnReconversion = Reconversion { core: core.clone() }.into();
+        return function.cast();
+    }
+    Err(E_NOINTERFACE.into())
 }

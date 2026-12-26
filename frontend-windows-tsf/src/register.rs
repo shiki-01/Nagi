@@ -11,8 +11,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
-    REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+    REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, IsWow64Process};
 use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
@@ -20,7 +22,7 @@ use windows::Win32::UI::TextServices::{
     ITfCategoryMgr, ITfInputProcessorProfileMgr,
 };
 use windows::Win32::UI::WindowsAndMessaging::LoadStringW;
-use windows::core::{GUID, PCWSTR, PWSTR, Result};
+use windows::core::{BOOL, GUID, PCWSTR, PWSTR, Result};
 
 use crate::dll;
 use crate::guids::{
@@ -177,6 +179,49 @@ fn has_name_resource() -> bool {
     n > 0
 }
 
+/// このプロセスが WoW64（64bit Windows 上の 32bit プロセス）か
+fn is_wow64() -> bool {
+    let mut wow64 = BOOL::default();
+    unsafe { IsWow64Process(GetCurrentProcess(), &mut wow64) }.is_ok() && wow64.as_bool()
+}
+
+/// `key_path`（HKLM 下）の文字列値 `name`。無い・読めなければ `None`（展開はしない）
+fn read_string(key_path: &str, name: &str) -> Option<String> {
+    let path_w = wide(key_path);
+    let name_w = wide(name);
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let mut bytes = 0u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR(name_w.as_ptr()),
+            flags,
+            None,
+            None,
+            Some(&raw mut bytes),
+        )
+    }
+    .ok()
+    .ok()?;
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR(name_w.as_ptr()),
+            flags,
+            None,
+            Some(buf.as_mut_ptr().cast::<core::ffi::c_void>()),
+            Some(&raw mut bytes),
+        )
+    }
+    .ok()
+    .ok()?;
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
 /// 言語プロファイルに `Display Description`（REG_EXPAND_SZ、`@<dll>,-101`）を書く。設定アプリが
 /// Microsoft IME と同じ MUI 形式で表示名を引く（H-129）。DLL にリソースが無ければ書かない
 /// （壊れた参照を残さない）。失敗しても登録は続ける（無くても `Description` で表示される）
@@ -189,6 +234,13 @@ fn write_display_description(dll_path: &str) {
         LANGID_JAPANESE,
         &braced(&GUID_NAGI_PROFILE),
     );
+    // 32/64bit 共有のキー。WoW64 の x86 登録は、64bit 側が書いた値を上書きしない
+    if !nagi_windows::registration::should_write_display_description(
+        is_wow64(),
+        read_string(&key_path, "Display Description").as_deref(),
+    ) {
+        return;
+    }
     let Ok(key) = create_key(HKEY_LOCAL_MACHINE, &key_path) else {
         return;
     };

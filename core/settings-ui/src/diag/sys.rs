@@ -159,7 +159,8 @@ fn json_part(output: &str) -> Option<&str> {
     (start < end).then(|| &output[start..=end])
 }
 
-/// DLL を COM で作って調べた結果（`-STA` の PowerShell で `CoCreateInstance` と `QueryInterface`）
+/// DLL を COM で作って調べた結果（`-STA` と `-MTA` の PowerShell で `CoCreateInstance` と `QueryInterface`、
+/// `ITfFunctionProvider::GetFunction`）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ComProbe {
@@ -177,8 +178,15 @@ pub struct ComProbe {
     /// `ITfDisplayAttributeProvider` が取れたか
     #[serde(rename = "ITfDisplayAttributeProvider")]
     pub display_attribute_provider: bool,
+    /// `ITfFunctionProvider` が取れたか（言語のオプションが `GetFunction` で入口を探す）
+    #[serde(rename = "ITfFunctionProvider")]
+    pub function_provider: bool,
+    /// `GetFunction(GUID_NULL, IID_ITfFnConfigure)` が成功したか
+    pub provider_configure: bool,
     /// 失敗の理由（例外メッセージ。入力内容は含まない）
     pub error: String,
+    /// MTA のスレッドから同じ調査をした結果（STA 側の結果にだけ付く。実行できなければ `None`）
+    pub mta: Option<Box<ComProbe>>,
 }
 
 /// [`ComProbe`] の出力を読む
@@ -294,8 +302,9 @@ pub fn facts_script() -> String {
         .replace("@@DLL@@", TSF_DLL)
 }
 
-/// COM の調査用スクリプト（登録済みの CLSID から作る。`-STA` で実行すること。
-/// TIP は `ThreadingModel=Apartment` なので、MTA だとプロキシ越しになり `ITfFnConfigure` が見えない）
+/// COM の調査用スクリプト（登録済みの CLSID から作る）。`-STA` と `-MTA` の両方で実行する。
+/// TIP は `ThreadingModel=Both` で登録するので、どちらのアパートメントからも直接取れるはず
+/// （言語のオプションがどのスレッドから呼ぶかは分からない）
 pub fn com_probe_script() -> String {
     COM_PROBE_SCRIPT.replace("@@CLSID@@", CLSID)
 }
@@ -408,7 +417,7 @@ $r | ConvertTo-Json -Depth 5 -Compress
 const COM_PROBE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$o = [ordered]@{ created = $false; error = '' }
+$o = [ordered]@{ created = $false; ITfFunctionProvider = $false; provider_configure = $false; error = '' }
 try {
   $t = [type]::GetTypeFromCLSID([guid]'@@CLSID@@')
   $obj = [Activator]::CreateInstance($t)
@@ -428,6 +437,36 @@ try {
     if ($ptr -ne [IntPtr]::Zero) { [void][System.Runtime.InteropServices.Marshal]::Release($ptr) }
   }
   [void][System.Runtime.InteropServices.Marshal]::Release($unk)
+  # ITfFunctionProvider::GetFunction(GUID_NULL, IID_ITfFnConfigure) (same path as Language Options)
+  try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("101d6610-0990-11d3-8df0-00105a2799b5"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface INagiFnProvider {
+  [PreserveSig] int GetTypeGuid(out Guid g);
+  [PreserveSig] int GetDescription([MarshalAs(UnmanagedType.BStr)] out string s);
+  [PreserveSig] int GetFunction(ref Guid rguid, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+}
+public static class NagiProbe {
+  public static int Configure(object obj) {
+    INagiFnProvider fp = obj as INagiFnProvider;
+    if (fp == null) { return unchecked((int)0x80004002); }
+    Guid none = Guid.Empty;
+    Guid iid = new Guid("88f567c6-1757-49f8-a1b2-89234c1eeff9");
+    object result;
+    int hr = fp.GetFunction(ref none, ref iid, out result);
+    if (result != null) { Marshal.ReleaseComObject(result); }
+    return hr;
+  }
+}
+'@
+    $hr = [NagiProbe]::Configure($obj)
+    $o['ITfFunctionProvider'] = ($hr -ne -2147467262)
+    $o['provider_configure'] = ($hr -eq 0)
+  } catch {
+    if (-not $o.error) { $o.error = 'provider: ' + [string]$_.Exception.Message }
+  }
 } catch {
   $o.error = [string]$_.Exception.Message
 }
@@ -437,6 +476,14 @@ $o | ConvertTo-Json -Compress
 #[cfg(windows)]
 mod imp {
     use super::*;
+
+    /// PowerShell のアパートメント（`-STA` / `-MTA`）
+    #[derive(Clone, Copy)]
+    enum Apartment {
+        Default,
+        Sta,
+        Mta,
+    }
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -456,14 +503,20 @@ mod imp {
     /// スクリプトを実行して標準出力を返す。`timeout` を過ぎたら強制終了して `None`
     fn run_script(
         script: &str,
-        sta: bool,
+        apartment: Apartment,
         envs: &[(&str, &std::ffi::OsStr)],
         timeout: Duration,
     ) -> Option<String> {
         let mut command = Command::new(powershell_path());
         command.args(["-NoProfile", "-NonInteractive"]);
-        if sta {
-            command.arg("-STA");
+        match apartment {
+            Apartment::Sta => {
+                command.arg("-STA");
+            }
+            Apartment::Mta => {
+                command.arg("-MTA");
+            }
+            Apartment::Default => {}
         }
         command
             .arg("-EncodedCommand")
@@ -499,7 +552,7 @@ mod imp {
     pub fn facts(install_dir: &Path) -> Option<WinFacts> {
         let out = run_script(
             &facts_script(),
-            false,
+            Apartment::Default,
             &[("NAGI_DIAG_INSTALL", install_dir.as_os_str())],
             Duration::from_secs(90),
         )?;
@@ -507,8 +560,14 @@ mod imp {
     }
 
     pub fn com_probe() -> Option<ComProbe> {
-        let out = run_script(&com_probe_script(), true, &[], Duration::from_secs(60))?;
-        parse_com_probe(&out)
+        let script = com_probe_script();
+        let out = run_script(&script, Apartment::Sta, &[], Duration::from_secs(60))?;
+        let mut probe = parse_com_probe(&out)?;
+        // MTA の調査は付け足し。実行できなくても STA の結果は返す
+        probe.mta = run_script(&script, Apartment::Mta, &[], Duration::from_secs(60))
+            .and_then(|o| parse_com_probe(&o))
+            .map(Box::new);
+        Some(probe)
     }
 
     pub fn process_memory(pid: u32) -> Option<ProcMemory> {
@@ -516,7 +575,7 @@ mod imp {
             "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
              if ($p) {{ '{{0}} {{1}}' -f $p.WorkingSet64, $p.PrivateMemorySize64 }}"
         );
-        let out = run_script(&script, false, &[], Duration::from_secs(30))?;
+        let out = run_script(&script, Apartment::Default, &[], Duration::from_secs(30))?;
         parse_memory_line(&out)
     }
 
@@ -613,6 +672,19 @@ mod tests {
         assert!(p.created && p.text_input_processor && p.text_input_processor_ex);
         assert!(!p.fn_configure);
         assert!(p.display_attribute_provider);
+        // 旧出力（プロバイダ・MTA の項目なし）も読める
+        assert!(!p.function_provider && !p.provider_configure && p.mta.is_none());
+    }
+
+    #[test]
+    fn com_probe_parses_provider_and_mta() {
+        let out = "{\"created\":true,\"ITfFunctionProvider\":true,\"provider_configure\":true,\"error\":\"\",\
+            \"mta\":{\"created\":true,\"provider_configure\":false,\"error\":\"x\"}}";
+        let p = parse_com_probe(out).unwrap();
+        assert!(p.function_provider && p.provider_configure);
+        let m = p.mta.unwrap();
+        assert!(m.created && !m.provider_configure);
+        assert_eq!(m.error, "x");
     }
 
     #[test]

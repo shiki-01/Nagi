@@ -58,9 +58,27 @@ pub fn display_description_value(dll_path: &str) -> String {
     format!("@{dll_path},-{STRING_ID_NAME}")
 }
 
+/// `Display Description` を書いてよいか。`HKLM\SOFTWARE\Microsoft\CTF\TIP` は 32/64bit で共有され、
+/// WoW64 上の 32bit DLL（`regsvr32` の x86 版）が既に入っている値（64bit DLL を指す）を
+/// `…_x86.dll` で上書きすると、64bit の設定アプリが表示名を引けなくなる。WoW64 で既に値があれば書かない。
+/// ネイティブ（32bit Windows・64bit）や、まだ値が無いときは書く
+pub fn should_write_display_description(is_wow64: bool, existing: Option<&str>) -> bool {
+    !(is_wow64 && existing.is_some_and(|v| !v.trim().is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_description_not_overwritten_under_wow64() {
+        let v = r"@C:\Nagi\nagi_windows_tsf.dll,-101";
+        assert!(!should_write_display_description(true, Some(v)));
+        assert!(should_write_display_description(true, None));
+        assert!(should_write_display_description(true, Some("  ")));
+        assert!(should_write_display_description(false, Some(v)));
+        assert!(should_write_display_description(false, None));
+    }
 
     #[test]
     fn install_root_same_dir_for_normal_and_x86_suffixed_dll() {

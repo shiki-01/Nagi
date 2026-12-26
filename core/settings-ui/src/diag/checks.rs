@@ -773,7 +773,7 @@ pub fn check_data_files(ctx: &Ctx) -> ItemResult {
 
 // ---- TSF 登録 ----
 
-/// 登録されているべきカテゴリ（`register.rs` の `RegisterCategory` と同じ 5 つ）
+/// 登録されているべきカテゴリ（`register.rs` の `RegisterCategory` と同じ 6 つ）
 pub const REQUIRED_CATEGORIES: &[(&str, &str)] = &[
     ("TIP_KEYBOARD", "{34745C63-B2F0-4784-8B67-5E12C8701A31}"),
     (
@@ -787,6 +787,10 @@ pub const REQUIRED_CATEGORIES: &[(&str, &str)] = &[
     (
         "TIPCAP_UIELEMENTENABLED",
         "{49D2F9CF-1F5E-11D7-A6D3-00065B84435C}",
+    ),
+    (
+        "TIPCAP_INPUTMODECOMPARTMENT",
+        "{CCF05DD7-4A87-11D7-A6E2-00065B84435C}",
     ),
     (
         "DISPLAYATTRIBUTEPROVIDER",
@@ -887,7 +891,7 @@ pub fn judge_registration(
     }
     ItemResult::ok(
         id,
-        "CLSID・プロファイル・カテゴリ（5 種）が登録されています",
+        "CLSID・プロファイル・カテゴリ（6 種）が登録されています",
     )
     .with_evidence(lines)
 }
@@ -967,7 +971,20 @@ pub fn judge_interfaces(p: &super::sys::ComProbe) -> ItemResult {
             "ITfDisplayAttributeProvider: {}",
             mark(p.display_attribute_provider)
         ),
+        format!("ITfFunctionProvider: {}", mark(p.function_provider)),
+        format!(
+            "GetFunction(GUID_NULL, ITfFnConfigure): {}",
+            mark(p.provider_configure)
+        ),
     ];
+    let mut lines = lines;
+    if let Some(m) = &p.mta {
+        lines.push(format!(
+            "MTA から: 作成 {} / GetFunction(ITfFnConfigure) {}",
+            mark(m.created),
+            mark(m.provider_configure)
+        ));
+    }
     if !p.created {
         return ItemResult::ng(
             id,
@@ -992,6 +1009,27 @@ pub fn judge_interfaces(p: &super::sys::ComProbe) -> ItemResult {
             id,
             "ITfFnConfigure が取得できません。言語のオプションから設定画面を開けません",
             "報告してください（DLL の実装の不具合です）。設定画面はスタートメニューの「Nagi 設定」・右クリックメニューから開けます。",
+        )
+        .with_evidence(lines);
+    }
+    if !p.function_provider || !p.provider_configure {
+        return ItemResult::ng(
+            id,
+            "ITfFunctionProvider::GetFunction(GUID_NULL, ITfFnConfigure) で入口が取得できません。言語のオプションの「オプション」が出ない原因になります",
+            "報告してください（DLL の実装の不具合です）。設定画面はスタートメニューの「Nagi 設定」・右クリックメニューから開けます。",
+        )
+        .with_evidence(lines);
+    }
+    if let Some(m) = p.mta.as_deref()
+        && (!m.created || !m.provider_configure)
+    {
+        return ItemResult::ng(
+            id,
+            format!(
+                "MTA のスレッドから TIP の ITfFnConfigure を取得できません{}",
+                if m.error.is_empty() { String::new() } else { format!("（{}）", m.error) }
+            ),
+            "ThreadingModel が Both でない・登録が古い可能性があります。install.ps1 を再実行してください。",
         )
         .with_evidence(lines);
     }
@@ -1747,9 +1785,37 @@ mod tests {
             text_input_processor_ex: true,
             fn_configure: true,
             display_attribute_provider: true,
+            function_provider: true,
+            provider_configure: true,
             error: String::new(),
+            mta: Some(Box::new(ComProbe {
+                created: true,
+                provider_configure: true,
+                ..ComProbe::default()
+            })),
         };
         assert_eq!(judge_interfaces(&good).status, Status::Ok);
+        let r = judge_interfaces(&ComProbe {
+            provider_configure: false,
+            ..good.clone()
+        });
+        assert_eq!(r.status, Status::Ng);
+        assert!(r.detail.contains("GetFunction"));
+        let r = judge_interfaces(&ComProbe {
+            mta: Some(Box::new(ComProbe {
+                error: "x".into(),
+                ..ComProbe::default()
+            })),
+            ..good.clone()
+        });
+        assert_eq!(r.status, Status::Ng);
+        assert!(r.detail.contains("MTA"));
+        // MTA の調査が無い（旧出力・実行できなかった）ときは STA の結果だけで判定する
+        let r = judge_interfaces(&ComProbe {
+            mta: None,
+            ..good.clone()
+        });
+        assert_eq!(r.status, Status::Ok);
         let r = judge_interfaces(&ComProbe {
             fn_configure: false,
             ..good.clone()
