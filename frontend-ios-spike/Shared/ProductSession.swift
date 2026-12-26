@@ -174,15 +174,30 @@ enum ProductSession {
                 changed = true
             }
             if let styleModelPath = styleModelPath {
-                if let next = replacingKeyLine(in: updated, section: "[style]", key: "model_path", with: styleModelPath),
-                   next != updated {
-                    updated = next
-                    changed = true
-                } else if !updated.components(separatedBy: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == "[style]" }) {
+                if let next = replacingKeyLine(in: updated, section: "[style]", key: "model_path", with: styleModelPath) {
+                    if next != updated {
+                        updated = next
+                        changed = true
+                    }
+                } else if hasSection("[style]", in: updated) {
+                    if let next = insertingKeyLine(in: updated, section: "[style]", key: "model_path", with: styleModelPath) {
+                        updated = next
+                        changed = true
+                    }
+                } else {
                     let sep = updated.hasSuffix("\n") ? "" : "\n"
-                    updated += "\(sep)\n[style]\nmodel_path = '\(styleModelPath)'\n" + StylePresets.tomlActions
+                    updated += "\(sep)\n[style]\nmodel_path = '\(styleModelPath)'\n"
                     changed = true
                 }
+                if !hasSection("[[style.actions]]", in: updated) {
+                    let sep = updated.hasSuffix("\n") ? "" : "\n"
+                    updated += sep + StylePresets.tomlActions
+                    changed = true
+                }
+            } else if let next = removingKeyLine(in: updated, section: "[style]", key: "model_path"),
+                      next != updated {
+                updated = next
+                changed = true
             }
             if changed {
                 try writeIfUnchanged(updated)
@@ -208,7 +223,19 @@ enum ProductSession {
         try writeIfUnchanged(config)
     }
 
-    /// 指定セクション内の `<key> = '...'` の行を差し替える。該当の行が無ければ nil
+    private static func hasSection(_ section: String, in text: String) -> Bool {
+        text.components(separatedBy: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == section }
+    }
+
+    private static func isKeyAssignment(_ trimmed: String, key: String) -> Bool {
+        guard trimmed.hasPrefix(key) else { return false }
+        let rest = trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+        guard rest.hasPrefix("=") else { return false }
+        let rhs = rest.dropFirst().trimmingCharacters(in: .whitespaces)
+        return rhs.hasPrefix("'") || rhs.hasPrefix("\"")
+    }
+
+    /// 指定セクション内の `<key> = '...'` / `<key> = "..."` の行を差し替える。該当の行が無ければ nil
     private static func replacingKeyLine(in text: String, section: String, key: String, with value: String) -> String? {
         var inSection = false
         var replaced = false
@@ -218,16 +245,46 @@ enum ProductSession {
             if trimmed.hasPrefix("[") {
                 inSection = (trimmed == section)
             }
-            if inSection, !replaced, trimmed.hasPrefix(key) {
-                let rest = trimmed.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
-                if rest.hasPrefix("='") || rest.hasPrefix("= '") {
-                    lines.append("\(key) = '\(value)'")
-                    replaced = true
-                    continue
-                }
+            if inSection, !replaced, isKeyAssignment(trimmed, key: key) {
+                lines.append("\(key) = '\(value)'")
+                replaced = true
+                continue
             }
             lines.append(line)
         }
         return replaced ? lines.joined(separator: "\n") : nil
+    }
+
+    /// 指定セクションの直下に `<key> = '<value>'` を挿入する。セクションが無ければ nil
+    private static func insertingKeyLine(in text: String, section: String, key: String, with value: String) -> String? {
+        var inserted = false
+        var lines: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            lines.append(line)
+            if !inserted && line.trimmingCharacters(in: .whitespaces) == section {
+                lines.append("\(key) = '\(value)'")
+                inserted = true
+            }
+        }
+        return inserted ? lines.joined(separator: "\n") : nil
+    }
+
+    /// 指定セクション内の `<key> = '...'` / `<key> = "..."` の行を取り除く。該当の行が無ければ nil
+    private static func removingKeyLine(in text: String, section: String, key: String) -> String? {
+        var inSection = false
+        var removed = false
+        var lines: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") {
+                inSection = (trimmed == section)
+            }
+            if inSection, !removed, isKeyAssignment(trimmed, key: key) {
+                removed = true
+                continue
+            }
+            lines.append(line)
+        }
+        return removed ? lines.joined(separator: "\n") : nil
     }
 }

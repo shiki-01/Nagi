@@ -309,9 +309,11 @@ private struct NagiUserDictEditTarget: Identifiable {
 }
 
 struct NagiUserDictionaryView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = NagiUserDictModel()
     @ObservedObject private var developer = NagiDeveloperMode.shared
     @State private var editing: NagiUserDictEditTarget?
+    @State private var pendingReload = false
     @State private var showingImporter = false
     // テスト用（テストビルドのみ）
     @State private var sampleURLs: [NagiTestSamples.DictSample: URL] = [:]
@@ -401,6 +403,16 @@ struct NagiUserDictionaryView: View {
             model.start()
             if developer.showsTestTools { prepareSampleFiles() }
         }
+        .onChange(of: scenePhase) { phase in
+            guard phase == .active else { return }
+            // キーボード拡張側で追加された単語を古い状態で上書きしないよう、復帰時に再読込する。
+            // 編集シートを開いている間は既存項目の id が変わらないよう、閉じた直後に再読込する
+            if editing != nil {
+                pendingReload = true
+            } else if !model.busy {
+                model.start()
+            }
+        }
         .fileImporter(
             isPresented: $showingImporter,
             allowedContentTypes: [.tabSeparatedText, .plainText, .data],
@@ -413,7 +425,12 @@ struct NagiUserDictionaryView: View {
                 }
             }
         )
-        .sheet(item: $editing) { target in
+        .sheet(item: $editing, onDismiss: {
+            if pendingReload {
+                pendingReload = false
+                if !model.busy { model.start() }
+            }
+        }) { target in
             NagiUserDictEditView(model: model, entry: target.entry) { editing = nil }
         }
         .alert("ユーザー辞書", isPresented: Binding(

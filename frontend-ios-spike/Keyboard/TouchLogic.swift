@@ -568,3 +568,44 @@ enum EnglishSelection {
         (word.count, suggestion + (nextIsSpace ? "" : " "))
     }
 }
+
+// MARK: - 入力モード（6 種）とレイアウトの連動・全角英数変換
+
+/// 6 種の入力モード（`InputMode`）とレイアウト種別の連動、および全角英数の直接変換（純粋関数。単体テストの対象）
+enum InputModeLogic {
+    /// ローマ字・かな入力のモードか（ひらがな・カタカナ・半角カナ）
+    static func isKana(_ mode: InputMode) -> Bool {
+        switch mode {
+        case .hiragana, .katakana, .hankakuKatakana: return true
+        case .zenkakuAlnum, .hankakuAlnum, .alphanumeric: return false
+        }
+    }
+
+    /// 入力モードを明示切替したときに合わせるレイアウト目標
+    static func targetLayout(for mode: InputMode) -> (mode: LayoutMode, target: String) {
+        isKana(mode) ? (.kana, "kana") : (.alpha, "alpha")
+    }
+
+    /// 半角 ASCII（0x21-0x7E）を全角に、半角スペースを全角スペース（U+3000）にする（core の `to_fullwidth_alnum` と同じ）
+    static func toFullwidthAlnum(_ text: String) -> String {
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0x20 {
+                out.append(Unicode.Scalar(0x3000)!)
+            } else if scalar.value >= 0x21 && scalar.value <= 0x7E,
+                      let wide = Unicode.Scalar(scalar.value + 0xFEE0) {
+                out.append(wide)
+            } else {
+                out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    /// かな以外のレイアウトでの直接入力に、全角英数モードの変換を適用する
+    static func transformDirectInput(_ text: String, layoutMode: LayoutMode, inputMode: InputMode) -> String {
+        guard layoutMode != .kana, inputMode == .zenkakuAlnum else { return text }
+        return toFullwidthAlnum(text)
+    }
+}

@@ -52,8 +52,23 @@ enum NagiUserDictStore {
 
     // MARK: - キーボード拡張からの 1 語登録
 
+    private enum WriteError: LocalizedError {
+        case lockFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .lockFailed:
+                return "ユーザー辞書のロックを取得できませんでした"
+            }
+        }
+    }
+
+    private static func lockPath(userDir: URL) -> String {
+        userDir.appendingPathComponent("\(ownFileName).lock").path
+    }
+
     /// 編集対象のファイルへ 1 語を追加する（`<user_dir>/nagi-user.tsv.lock` の排他ロック下で読み直して書く）。
-    /// 失敗は理由の文字列で返す（書き込めない・件数上限・重複など。クラッシュさせない）
+    /// 失敗は理由の文字列で返す（書き込めない・問題行あり・件数上限・重複など。クラッシュさせない）
     static func registerWord(surface: String, reading: String, pos: String) -> WordRegisterResult {
         var entry = NagiUserDictEntry(reading: reading, surface: surface, pos: pos, comment: "")
         if let error = validate(&entry) { return .failed(error) }
@@ -63,10 +78,14 @@ enum NagiUserDictStore {
         }
         var result = WordRegisterResult.failed("ユーザー辞書を更新できませんでした（フルアクセスを確かめてください）")
         // ロックを取れなければ本体は走らず、初期値の失敗のまま返す
-        _ = NagiFileLock.withExclusive(path: userDir.appendingPathComponent("\(ownFileName).lock").path) {
+        _ = NagiFileLock.withExclusive(path: lockPath(userDir: userDir)) {
             let snapshot = load(userDict: userDict)
             if let error = snapshot.ownError {
                 result = .failed(error)
+                return false
+            }
+            if !snapshot.ownIssues.isEmpty {
+                result = .failed("\(ownFileName) に読めない行があるため登録できません。Nagi アプリのユーザー辞書画面で修復してください")
                 return false
             }
             if (snapshot.own + snapshot.readOnly).contains(where: { $0.duplicateKey == entry.duplicateKey }) {
@@ -78,7 +97,7 @@ enum NagiUserDictStore {
                 return false
             }
             do {
-                try writeOwn(snapshot.own + [entry], userDict: userDict, userDir: userDir)
+                try writeOwnUnlocked(snapshot.own + [entry], userDict: userDict, userDir: userDir)
                 result = .saved
                 return true
             } catch {
@@ -147,9 +166,27 @@ enum NagiUserDictStore {
         return snapshot
     }
 
-    /// 編集対象のファイルを原子的に書く（一時ファイル → 置き換え）。
+    /// 編集対象のファイルを排他ロック下で原子的に書く（一時ファイル → 置き換え）。
+    /// ホストアプリとキーボード拡張の双方で同じ `<user_dir>/nagi-user.tsv.lock` を取る。
     /// 一時ファイルは `user_dict/` の外（`<user_dir>`）に作る。コアは `user_dict/` の中身の変化を見て読み直す
     static func writeOwn(_ entries: [NagiUserDictEntry], userDict dir: URL, userDir: URL) throws {
+        try FileManager.default.createDirectory(at: userDir, withIntermediateDirectories: true)
+        var caughtError: Error?
+        let locked = NagiFileLock.withExclusive(path: lockPath(userDir: userDir)) {
+            do {
+                try writeOwnUnlocked(entries, userDict: dir, userDir: userDir)
+                return true
+            } catch {
+                caughtError = error
+                return false
+            }
+        }
+        if let error = caughtError { throw error }
+        if !locked { throw WriteError.lockFailed }
+    }
+
+    /// 排他ロック取得済みの前提で編集対象ファイルを原子的に書く（`writeOwn` と `registerWord` の共通実装）
+    private static func writeOwnUnlocked(_ entries: [NagiUserDictEntry], userDict dir: URL, userDir: URL) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent(ownFileName)

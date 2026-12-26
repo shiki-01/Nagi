@@ -200,8 +200,10 @@ final class KeyboardModel: ObservableObject {
     /// 設定（`input.toggle_input`）で決まる
     private var toggleInput: Bool
     /// コアの `config.toml`。focusIn で更新時刻が変わっていたら `reload_config` を送る
-    private let configURL: URL?
+    private var configURL: URL?
     private var lastConfigStamp: Date?
+    /// 前回起動・同期時のスタイル変換モデルのパス（`focusIn` で新規配置・切替・削除を検知する）
+    private var lastStyleModelPath: String?
     /// 学習データの全削除の合図（ホストアプリが更新する）を最後に処理した値
     private var lastLearningClearSignal: String?
     /// 直前に反映した、かな・英字モードのレイアウトの割り当て（変わったら表示中のレイアウトを切り替える）
@@ -265,6 +267,7 @@ final class KeyboardModel: ObservableObject {
         self.toggleInput = toggleInput
         self.configURL = outcome.configURL
         self.lastConfigStamp = Self.modificationDate(outcome.configURL)
+        self.lastStyleModelPath = ProductSession.preferredStyleModelPath(store: store)
         self.lastLearningClearSignal = NagiLearningClearSignal.current()
         self.appliedAssignment = (kana: LayoutAssignment.id(for: .kana), alpha: LayoutAssignment.id(for: .alpha))
         self.layoutDef = LayoutLoader.loadAssigned(mode: .kana)
@@ -470,6 +473,9 @@ final class KeyboardModel: ObservableObject {
         let deferNow = !dictionaryOnly && ProductSession.shouldDeferLLM(store: store)
         let outcome = ProductSession.make(store: store, noLLM: dictionaryOnly || deferNow)
         session = outcome.session
+        configURL = outcome.configURL
+        lastConfigStamp = Self.modificationDate(outcome.configURL)
+        lastStyleModelPath = ProductSession.preferredStyleModelPath(store: store)
         message = outcome.message
         baseWarning = outcome.warning
         // 新しいコアの revision は 0 から数え直す（旧コアの値を持ち越すと、新しい通知を古いと誤って捨てる）
@@ -482,7 +488,13 @@ final class KeyboardModel: ObservableObject {
         consecutiveFailures = 0
         lastSentContext = nil
         attachSession()
-        if session != nil { scheduleContextUpdate(delay: 0.1) }
+        if let session = session {
+            // 新セッションのモードは既定のひらがなに戻るため、保持中の入力モードを同期し直す
+            if currentInputMode != .hiragana, let result = session.perform(.setMode(currentInputMode)) {
+                apply(result, origin: "response(set_mode after restart)")
+            }
+            scheduleContextUpdate(delay: 0.1)
+        }
     }
 
     /// 同じプロセスで新しいキーボードのインスタンス（VC）がこのモデルを引き継ぐ。
@@ -678,9 +690,12 @@ final class KeyboardModel: ObservableObject {
             case .once, .caps: output = shift ?? text.uppercased()
             }
         }
-        if BracketPairs.insertion(for: output, enabled: ios.autoCloseBrackets, hasPreedit: hasPreedit) != nil {
+        let directOutput = (!composesNumbers && !composesEnglish)
+            ? InputModeLogic.transformDirectInput(output, layoutMode: layoutDef.mode, inputMode: currentInputMode)
+            : output
+        if BracketPairs.insertion(for: directOutput, enabled: ios.autoCloseBrackets, hasPreedit: hasPreedit) != nil {
             dismissRetroReview()
-            hostInsertDirect(output)
+            hostInsertDirect(directOutput)
             englishUndo = nil
             refreshEnglishSuggestions()
             if layoutDef.mode != .kana && shiftState == .once { shiftState = .off }
@@ -701,7 +716,7 @@ final class KeyboardModel: ObservableObject {
             insertEnglishDelimiter(output)
         } else {
             if !hasPreedit { dismissRetroReview() }
-            hostInsertDirect(output)
+            hostInsertDirect(directOutput)
             englishUndo = nil
             refreshEnglishSuggestions()
         }
@@ -774,18 +789,22 @@ final class KeyboardModel: ObservableObject {
         }
         DiagLog.log("toggle key=\(keyId) index=\(index) continued=\(continued) hadState=\(toggleState != nil) timeout=\(ios.toggleTimeoutMs)")
         let base = cycle[index]
-        let text = (layoutDef.mode != .kana && upper) ? base.uppercased() : base
+        let rawText = (layoutDef.mode != .kana && upper) ? base.uppercased() : base
+        let inserted: String
         if layoutDef.mode == .kana || composesNumbers || composesEnglish {
             for _ in 0..<replaceCount {
                 if !send("backspace(toggle)", { $0.perform(.backspace) }) { hostDeleteBackward(1) }
             }
-            insertReading(text)
+            insertReading(rawText)
+            inserted = rawText
         } else {
+            let text = InputModeLogic.transformDirectInput(rawText, layoutMode: layoutDef.mode, inputMode: currentInputMode)
             if !hasPreedit { dismissRetroReview() }
             hostDeleteBackward(replaceCount)
             hostInsert(text)
+            inserted = text
         }
-        toggleState = ToggleState(keyId: keyId, layoutId: layoutDef.id, index: index, last: text, upper: upper, at: now)
+        toggleState = ToggleState(keyId: keyId, layoutId: layoutDef.id, index: index, last: inserted, upper: upper, at: now)
     }
 
     /// 入力中の文字列を確定する（なければ何もしない）
@@ -960,7 +979,7 @@ final class KeyboardModel: ObservableObject {
             if englishSuggestActive {
                 insertEnglishDelimiter(" ")
             } else {
-                hostInsert(" ")
+                hostInsert(InputModeLogic.transformDirectInput(" ", layoutMode: layoutDef.mode, inputMode: currentInputMode))
             }
         }
     }
@@ -1088,6 +1107,13 @@ final class KeyboardModel: ObservableObject {
             previousMode: layoutDef.mode, previousContext: japaneseContext, nextMode: next.mode
         )
         layoutDef = next
+        // かなレイアウトへ戻したときに英数系モードが残っていれば、コアと表示をひらがなへ戻す
+        if next.mode == .kana && !InputModeLogic.isKana(currentInputMode) {
+            if session != nil {
+                send("set_mode") { $0.perform(.setMode(.hiragana)) }
+            }
+            if currentInputMode != .hiragana { currentInputMode = .hiragana }
+        }
         shiftState = .off
         lastShiftTap = nil
         isExpanded = false
@@ -1220,13 +1246,31 @@ final class KeyboardModel: ObservableObject {
             restartCore(noLLM: dictionaryOnly, reason: "focusIn: no session")
         }
         reloadIOSSettings()
-        styleModelAvailable = ProductSession.preferredStyleModelPath(store: store) != nil
+        let styleModelPath = ProductSession.preferredStyleModelPath(store: store)
+        styleModelAvailable = styleModelPath != nil
+        var styleModelChanged = false
+        if styleModelPath != lastStyleModelPath {
+            let budgetMB = MemoryProbe.processBudgetMB()
+            let prepared = ProductSession.prepareUserDir(
+                store: store,
+                modelPath: ProductSession.preferredModelPath(store: store, budgetMB: budgetMB),
+                styleModelPath: styleModelPath
+            )
+            if let path = prepared.path {
+                lastStyleModelPath = styleModelPath
+                styleModelChanged = true
+                if configURL == nil {
+                    configURL = URL(fileURLWithPath: path).appendingPathComponent("config.toml")
+                }
+            }
+            DiagLog.log("style model changed -> prepareUserDir ok=\(prepared.path != nil)")
+        }
         showingStylePicker = false
         closeWordRegister()
         // 表示のたびに履歴ページは閉じた状態から始め、クリップボードが変わっていれば履歴に取り込む
         closeClipboardHistory()
         captureClipboardHistory()
-        applyCoreSettingsChanges()
+        applyCoreSettingsChanges(forceReload: styleModelChanged)
         refreshGlideSettingIfNeeded()
         refreshGlideIndexAvailability()
         glideSwallowsRelease = false
@@ -1255,7 +1299,7 @@ final class KeyboardModel: ObservableObject {
     /// （コアも要求のたびに更新を見て自動で読み直すが、focusIn の時点で確実に反映する）。
     /// 学習データの全削除の合図が変わっていれば `clear_learning`（拡張のメモリ上の学習データが、
     /// 削除済みのファイルへ書き戻されて復活しないようにする）
-    private func applyCoreSettingsChanges() {
+    private func applyCoreSettingsChanges(forceReload: Bool = false) {
         guard let session = session else { return }
         if NagiLearningClearSignal.current() != lastLearningClearSignal {
             lastLearningClearSignal = NagiLearningClearSignal.current()
@@ -1263,7 +1307,7 @@ final class KeyboardModel: ObservableObject {
             DiagLog.log("clear_learning (signal from host app)")
         }
         let stamp = Self.modificationDate(configURL)
-        if stamp != lastConfigStamp {
+        if forceReload || stamp != lastConfigStamp {
             lastConfigStamp = stamp
             if let result = session.reloadConfig() {
                 DiagLog.log("reload_config ok=\(result.ok) errors=\(result.errors.count)")
@@ -1869,11 +1913,14 @@ extension KeyboardModel {
     private func wordReading(of surface: String) -> String? {
         if let kana = WordRegisterLogic.kanaReading(of: surface) { return kana }
         guard let session = session, let result = session.reconvert(text: surface) else { return nil }
+        lastRevision = max(lastRevision, result.revision)
         let reading = result.preedit?.segments.map { $0.reading }.joined()
         // 再変換で始まった状態は、ホストへ反映せずに捨てる
-        _ = session.reset()
-        guard let reading = reading, !reading.isEmpty else { return nil }
-        return reading
+        if let resetResult = session.reset() {
+            lastRevision = max(lastRevision, resetResult.revision)
+        }
+        guard let reading = reading else { return nil }
+        return WordRegisterLogic.kanaReading(of: reading)
     }
 
     // MARK: - スタイル変換・範囲操作・モード
@@ -1885,13 +1932,44 @@ extension KeyboardModel {
         send("style_action") { $0.perform(.styleAction(id)) }
     }
 
-    /// 変換中の注目文節を `index` の文節へ移す（現在の注目との差だけ ←/→ を送る）
+    /// 変換中の注目文節を `index` の文節へ移す（現在の注目との差だけ ←/→ を送り、最後の応答だけ反映する）
     func moveFocus(to index: Int) {
-        guard isConverting, let current = focusIndex, index != current, (0..<segmentCount).contains(index) else { return }
+        guard isConverting, let current = focusIndex, index != current, (0..<segmentCount).contains(index),
+              let session = session else { return }
         toggleState = nil
         let direction: TouchDirection = index > current ? .right : .left
-        for _ in 0..<abs(index - current) {
-            send("move_focus \(direction.rawValue)") { $0.perform(.moveFocus(direction)) }
+        let steps = abs(index - current)
+        let label = loggedLabel("move_focus \(direction.rawValue) x\(steps)")
+        applier.logSnapshot("before key \(label)")
+        reconcileWithHost(trigger: "key")
+        guard isConverting else { return }
+        var merged: ProcessKeyResult?
+        for _ in 0..<steps {
+            guard let result = session.perform(.moveFocus(direction)) else {
+                if !session.lastRequestWasRPCError {
+                    noteCoreFailure(label)
+                }
+                break
+            }
+            consecutiveFailures = 0
+            if let prev = merged {
+                merged = ProcessKeyResult(
+                    consumed: prev.consumed || result.consumed,
+                    commit: result.commit ?? prev.commit,
+                    preedit: result.preedit ?? prev.preedit,
+                    candidates: result.candidates ?? prev.candidates,
+                    mode: result.mode ?? prev.mode,
+                    delete_before: result.delete_before ?? prev.delete_before,
+                    reconvert_selection: result.reconvert_selection ?? prev.reconvert_selection,
+                    revision: max(prev.revision, result.revision)
+                )
+            } else {
+                merged = result
+            }
+        }
+        if let result = merged {
+            DiagLog.log("send \(label)")
+            apply(result, origin: "response")
         }
     }
 
@@ -1929,10 +2007,20 @@ extension KeyboardModel {
         send(label) { $0.perform(action) }
     }
 
-    /// 入力モードを切り替える（コアが応答の `mode` で返し、`currentInputMode` が追従する）
+    /// 入力モードを切り替える（コアへ通知し、かな系 / 英数系に合わせてレイアウトも連動させる）
     func setInputMode(_ mode: InputMode) {
         toggleState = nil
-        send("set_mode") { $0.perform(.setMode(mode)) }
+        if session != nil {
+            send("set_mode") { $0.perform(.setMode(mode)) }
+        }
+        if currentInputMode != mode { currentInputMode = mode }
+        let expected = InputModeLogic.targetLayout(for: mode)
+        if layoutDef.mode != expected.mode {
+            autoSelectedLayout = false
+            changeLayout(target: expected.target)
+        } else {
+            refreshEnglishSuggestions()
+        }
     }
 
     /// 選択中のテキストを再変換する（`reconvert` RPC → 変換中状態と候補表示へ移行）
@@ -2015,9 +2103,9 @@ extension KeyboardModel {
 // MARK: - 英字入力の予測候補・スペル訂正（H-146）
 
 extension KeyboardModel {
-    /// 英字入力の予測候補を出す状況か（英字のレイアウト・入力中の文字列なし・パスワード欄でない・設定オン）
+    /// 英字入力の予測候補を出す状況か（英字のレイアウト・全角英数以外・入力中の文字列なし・パスワード欄でない・設定オン）
     var englishSuggestActive: Bool {
-        session != nil && EnglishAssistPolicy.shouldSuggest(
+        session != nil && currentInputMode != .zenkakuAlnum && EnglishAssistPolicy.shouldSuggest(
             mode: layoutDef.mode, setting: ios.englishSuggest, isSecure: isSecureInputActive,
             hasPreedit: hasPreedit
         )

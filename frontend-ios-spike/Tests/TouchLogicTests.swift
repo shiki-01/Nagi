@@ -396,4 +396,29 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(e.insert, "receive ")
         XCTAssertEqual(EnglishSelection.edit(word: "", suggestion: "the", nextIsSpace: true).insert, "the")
     }
+
+    // MARK: - 入力モード（6 種）と全角英数変換
+
+    func testInputModeClassificationAndTargetLayout() {
+        for mode in [InputMode.hiragana, .katakana, .hankakuKatakana] {
+            XCTAssertTrue(InputModeLogic.isKana(mode))
+            XCTAssertEqual(InputModeLogic.targetLayout(for: mode).mode, .kana)
+            XCTAssertEqual(InputModeLogic.targetLayout(for: mode).target, "kana")
+        }
+        for mode in [InputMode.zenkakuAlnum, .hankakuAlnum, .alphanumeric] {
+            XCTAssertFalse(InputModeLogic.isKana(mode))
+            XCTAssertEqual(InputModeLogic.targetLayout(for: mode).mode, .alpha)
+            XCTAssertEqual(InputModeLogic.targetLayout(for: mode).target, "alpha")
+        }
+    }
+
+    func testToFullwidthAlnumAndDirectInputTransform() {
+        XCTAssertEqual(InputModeLogic.toFullwidthAlnum("abcXYZ019!~ "), "ａｂｃＸＹＺ０１９！～\u{3000}")
+        XCTAssertEqual(InputModeLogic.toFullwidthAlnum("あいう😀"), "あいう😀")
+        XCTAssertEqual(InputModeLogic.transformDirectInput("a", layoutMode: .alpha, inputMode: .zenkakuAlnum), "ａ")
+        XCTAssertEqual(InputModeLogic.transformDirectInput("a", layoutMode: .alpha, inputMode: .hankakuAlnum), "a")
+        XCTAssertEqual(InputModeLogic.transformDirectInput("a", layoutMode: .alpha, inputMode: .alphanumeric), "a")
+        XCTAssertEqual(InputModeLogic.transformDirectInput("a", layoutMode: .kana, inputMode: .zenkakuAlnum), "a")
+        XCTAssertEqual(InputModeLogic.transformDirectInput("1", layoutMode: .number, inputMode: .zenkakuAlnum), "１")
+    }
 }

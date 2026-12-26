@@ -7,12 +7,15 @@ struct NagiLearnedWordsView: View {
     @ObservedObject var model: NagiSettingsModel
 
     @State private var query = ""
+    @State private var loadedQuery = ""
     @State private var items: [LearnedWordItem] = []
     @State private var total = 0
     @State private var loaded = false
     @State private var notice: String?
     /// 検索の連打で古い結果が新しい結果を上書きしないための世代
     @State private var generation = 0
+    /// 入力中のデバウンス再読込タスク
+    @State private var searchTask: Task<Void, Never>?
 
     private let pageSize = 50
 
@@ -22,6 +25,7 @@ struct NagiLearnedWordsView: View {
                 TextField("読み・表記で検索", text: $query)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .onChange(of: query) { _ in scheduleReload() }
                     .onSubmit { reload() }
             } footer: {
                 Text("入力した内容が表示されます。周りに人がいないときに開いてください。")
@@ -57,26 +61,50 @@ struct NagiLearnedWordsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { reload() }
         .onDisappear {
-            // 画面を離れたら内容を手元から捨てる
+            // 画面を離れたら進行中の検索を止め、内容を手元から捨てる
+            searchTask?.cancel()
+            searchTask = nil
+            generation += 1
             items = []
+            total = 0
             loaded = false
+            loadedQuery = ""
         }
     }
 
-    private func reload() { load(append: false) }
+    private func scheduleReload() {
+        searchTask?.cancel()
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            reload()
+        }
+    }
+
+    private func reload() {
+        searchTask?.cancel()
+        searchTask = nil
+        load(append: false)
+    }
 
     private func load(append: Bool) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveAppend = append && q == loadedQuery
+        if !effectiveAppend {
+            searchTask?.cancel()
+            searchTask = nil
+        }
         generation += 1
         let mine = generation
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        model.listLearnedWords(query: q, offset: append ? items.count : 0, limit: pageSize) { result in
+        model.listLearnedWords(query: q, offset: effectiveAppend ? items.count : 0, limit: pageSize) { result in
             guard mine == generation else { return }
             guard let result = result else {
                 notice = "学習済みの語を取得できませんでした"
                 return
             }
             notice = nil
-            items = append ? items + result.items : result.items
+            loadedQuery = q
+            items = effectiveAppend ? items + result.items : result.items
             total = Int(result.total)
             loaded = true
         }
