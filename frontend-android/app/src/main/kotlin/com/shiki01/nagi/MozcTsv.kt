@@ -101,7 +101,8 @@ internal object MozcTsv {
         val issues = ArrayList<TsvIssue>()
         text.split('\n').forEachIndexed { i, raw ->
             val line = raw.trimEnd('\r')
-            if (line.isBlank() || line.startsWith("#") || line.startsWith("!")) return@forEachIndexed
+            val isComment = (line.startsWith("#") || line.startsWith("!")) && !line.contains('\t')
+            if (line.isBlank() || isComment) return@forEachIndexed
             val cols = line.split('\t')
             if (cols.size < 3) {
                 issues.add(TsvIssue(i + 1, "列が 3 つ未満です（読み・単語・品詞が必要です）"))

@@ -278,3 +278,19 @@ fn overlay_filtered_drops_words_or_snippets_only() {
     // 元は変わらない
     assert_eq!((overlay.word_count(), overlay.snippet_count()), (1, 1));
 }
+
+#[test]
+fn symbol_readings_starting_with_hash_or_bang_round_trip() {
+    let text = "# コメント\n!Microsoft IME Dictionary Tool\n!\t！\t記号\t\n#\t＃\t記号\t\n、\t(・ω・)\t顔文字\t\n";
+    let (d, issues) = parse(text);
+    assert!(issues.is_empty(), "{issues:?}");
+    let pairs: Vec<_> = d
+        .entries
+        .iter()
+        .map(|e| (e.reading.as_str(), e.surface.as_str()))
+        .collect();
+    assert_eq!(pairs, [("!", "！"), ("#", "＃"), ("、", "(・ω・)")]);
+    let (again, issues) = parse(&d.to_mozc_tsv());
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(again, d);
+}

@@ -248,3 +248,68 @@ fn empty_and_unrecognized_inputs_are_errors() {
         ImportError::Unrecognized
     );
 }
+
+#[test]
+fn symbol_and_punctuation_readings_are_imported() {
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("、\t顔文字{i}(＾▽＾)\t顔文字\n"));
+    }
+    text.push_str(
+        "。\t。。。\t記号\n@\t＠\t記号\n!\t！\t記号\n?\t？\t記号\n#\t＃\t記号\n〜\t～\t記号\n",
+    );
+    text.push_str("ながいよみ\t");
+    text.push_str(&"あ".repeat(500));
+    text.push_str("\t名詞\n");
+    let o = run(text.as_bytes());
+    assert_eq!(o.format, ImportFormat::MozcTsv);
+    assert_eq!(o.entries.len(), 307, "{:?}", o.skipped);
+    assert!(o.skipped.is_empty());
+}
+
+#[test]
+fn reading_starting_with_bang_or_hash_is_data_but_headers_are_comments() {
+    let text = "# コメント\n!ヘッダ\n!\t！\t記号\n#\t＃\t記号\nあ\tア\t名詞\n";
+    let o = run(text.as_bytes());
+    assert_eq!(o.entries.len(), 3);
+    assert!(o.skipped.is_empty());
+}
+
+#[test]
+fn gboard_dictionary_txt_is_imported() {
+    let text = "# Gboard Dictionary version:1\nあいう\t藍\tja-JP\nきごう、\t記号\tja-JP\nしょーと\t短縮語\tja-JP\tsc\n";
+    let o = run(text.as_bytes());
+    assert_eq!(o.entries.len(), 3, "{:?}", o.skipped);
+    assert_eq!(o.entries[0].reading, "あいう");
+}
+
+#[test]
+fn bomless_utf16le_with_ideographic_space_and_ichi_is_decoded() {
+    let text = "# Gboard Dictionary version:1\nあ\t　一\t名詞\nい\t一二\t名詞\nう\t三　\t名詞\n";
+    let bytes: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    assert_eq!(decode_import(&bytes), text);
+    let o = run(&bytes);
+    assert_eq!(o.entries.len(), 3, "{:?}", o.skipped);
+    let be: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    assert_eq!(decode_import(&be), text);
+}
+
+#[test]
+fn kanji_whitespace_and_control_readings_stay_invalid() {
+    let text = "漢字\t a\t名詞\nあ い\tb\t名詞\nあ　い\tc\t名詞\nあ\u{1}\td\t名詞\nあ\te\t名詞\n";
+    let o = run(text.as_bytes());
+    assert_eq!(o.entries.len(), 1);
+    assert_eq!(o.skipped.len(), 4);
+    assert!(
+        o.skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::InvalidReading)
+    );
+}
+
+#[test]
+fn plist_text_inside_tsv_is_not_mistaken_for_plist() {
+    let o = run("あ\t<plist>\t名詞\n".as_bytes());
+    assert_eq!(o.format, ImportFormat::MozcTsv);
+    assert_eq!(o.entries.len(), 1);
+}

@@ -110,8 +110,10 @@ impl UserDictionary {
     pub fn add_tsv(&mut self, file: &str, text: &str, issues: &mut Vec<UserDictIssue>) {
         for (i, raw) in text.split('\n').enumerate() {
             let line = raw.trim_end_matches('\r');
-            // 空行・コメント（`#`、MS-IME のヘッダ `!`）
-            if line.trim().is_empty() || line.starts_with('#') || line.starts_with('!') {
+            // 空行・コメント（`#`、MS-IME のヘッダ `!`。タブを含む行は記号読みのエントリとして扱う）
+            let is_comment =
+                (line.starts_with('#') || line.starts_with('!')) && !line.contains('\t');
+            if line.trim().is_empty() || is_comment {
                 continue;
             }
             let cols: Vec<&str> = line.split('\t').collect();

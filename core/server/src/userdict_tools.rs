@@ -19,7 +19,7 @@
 
 use nagi_dict::{
     ImportError, ImportFormat, ImportOutcome, MOZC_POS, SNIPPET_POS, UserDictionary, UserEntry,
-    import_user_dict, to_hiragana, valid_reading,
+    import_user_dict, to_hiragana, valid_user_reading,
 };
 use nagi_protocol::methods::{ImportSkipReason, UserDictFormat};
 use nagi_protocol::userdict::{
@@ -323,9 +323,9 @@ pub fn normalize_entry(entry: &UserDictEntry) -> Result<UserEntry> {
     if reading.is_empty() {
         return Err(ToolError::invalid("読みを入力してください"));
     }
-    if !valid_reading(&reading) {
+    if !valid_user_reading(&reading) {
         return Err(ToolError::invalid(
-            "読みはひらがなで入力してください（長音・中黒・英数字・ハイフンも使えます）",
+            "読みはひらがなで入力してください（長音・中黒・英数字・記号・句読点も使えます。漢字と空白は使えません）",
         ));
     }
     if reading.chars().count() > MAX_READING_CHARS {

@@ -524,7 +524,9 @@ class UserDictActivity : Activity() {
                     }
                     out.toByteArray()
                 } ?: throw IOException("ファイルを開けません")
-                base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                base64 = Base64.encodeToString(UserDictImportHelper.extractImportPayload(bytes), Base64.NO_WRAP)
+            } catch (e: OutOfMemoryError) {
+                error = "メモリ不足で読み込めませんでした。ファイルを分割してお試しください"
             } catch (e: Throwable) {
                 error = e.message ?: e.javaClass.simpleName
             }
@@ -535,14 +537,11 @@ class UserDictActivity : Activity() {
                     return@post
                 }
                 val params = org.json.JSONObject().put("data_base64", base64)
-                NagiRuntime.get(this).call("import_user_dict", params) { r ->
+                NagiRuntime.get(this).callWithResult("import_user_dict", params) { res ->
+                    if (isDestroyed || isFinishing) return@callWithResult
+                    val r = res.result
                     if (r == null) {
-                        showMessage(
-                            "取り込めませんでした",
-                            "コアが取り込みを断りました。形式が読めないか、登録の上限（${maxEntries ?: "不明"} 件）を超える可能性があります。" +
-                                "上限を超える取り込みは、一部だけ入れずに全体を断ります。\n\n" +
-                                "また、システム辞書が読み込めていないときは取り込めません。",
-                        )
+                        showMessage("取り込めませんでした", UserDictImportHelper.formatImportError(res.errorMessage, maxEntries))
                     } else {
                         showMessage("取り込み結果", importSummary(r))
                     }

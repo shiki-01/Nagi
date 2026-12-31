@@ -14,6 +14,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** [NagiEngine.callWithResult] の結果。失敗時は [result] が null で、分かる範囲で理由を [errorMessage] に持つ */
+internal data class RpcCallResult(
+    val result: JSONObject?,
+    val errorCode: Int? = null,
+    val errorMessage: String? = null,
+)
+
 /**
  * コアとの JSON-RPC 接続。コアの呼び出しはすべて専用の 1 スレッドで直列に行い（`nagi_handle_line` と
  * `nagi_poll_notifications` を同時に呼べないため）、結果はメインスレッドで返す。
@@ -30,6 +37,7 @@ internal class NagiEngine(context: Context) {
     private var failed = false
     private var nextId = 1
     private var rpcMethod = "" // 診断ログ用: 直近に送った要求のメソッド名
+    private var lastError: RpcCallResult? = null // 直近の [rpc] の失敗理由（成功なら null）
 
     /** 起動時の診断情報（プロファイル等）。起動後に読める */
     @Volatile
@@ -47,14 +55,20 @@ internal class NagiEngine(context: Context) {
 
     /** 結果（成功した `result`、失敗・未起動は null）をメインスレッドで返す */
     fun call(method: String, params: JSONObject = JSONObject(), done: ((JSONObject?) -> Unit)? = null) {
+        callWithResult(method, params) { done?.invoke(it.result) }
+    }
+
+    /** [call] と同じだが、コアが返したエラー（`error.code` / `error.message`）も返す。メインスレッドで呼ばれる */
+    fun callWithResult(method: String, params: JSONObject = JSONObject(), onDone: (RpcCallResult) -> Unit) {
         exec.execute {
             if (!ensureStarted()) {
-                if (done != null) main.post { done(null) }
+                main.post { onDone(RpcCallResult(null)) }
                 return@execute
             }
             val (result, notes) = rpc(method, params)
+            val res = if (result != null) RpcCallResult(result) else lastError ?: RpcCallResult(null)
             main.post {
-                done?.invoke(result)
+                onDone(res)
                 notes.forEach { dispatch(it) }
             }
         }
@@ -383,11 +397,13 @@ internal class NagiEngine(context: Context) {
     /** 要求を送り、`result`（エラーなら null）と、同じ戻り値に続いた通知を返す */
     private fun rpc(method: String, params: JSONObject): Pair<JSONObject?, List<EngineResult>> =
         try {
+            lastError = null
             rpcUnsafe(method, params)
         } catch (e: Throwable) {
             // JNI の例外などは失敗として返す（呼び出し側が復旧を判断する）。入力内容は記録しない
             Log.e(TAG, "コアの呼び出しで例外", e)
             DiagLog.event(app, "core", "exception method=$method ${e.javaClass.simpleName}")
+            lastError = RpcCallResult(null, null, "処理中にエラーが発生しました（${e.javaClass.simpleName}）")
             Pair(null, emptyList())
         }
 
@@ -446,8 +462,14 @@ internal class NagiEngine(context: Context) {
                 if (o.optInt("id", -2) == expectedId) {
                     result = o.optJSONObject("result")
                     if (result == null) {
-                        Log.w(TAG, "エラー応答: ${o.optJSONObject("error")?.optString("message")}")
-                        DiagLog.event(app, "rpc-error", "method=$rpcMethod code=${o.optJSONObject("error")?.optInt("code")}")
+                        val err = o.optJSONObject("error")
+                        Log.w(TAG, "エラー応答: ${err?.optString("message")}")
+                        DiagLog.event(app, "rpc-error", "method=$rpcMethod code=${err?.optInt("code")}")
+                        lastError = RpcCallResult(
+                            null,
+                            if (err != null && err.has("code")) err.optInt("code") else null,
+                            err?.optString("message")?.takeIf { it.isNotEmpty() },
+                        )
                     }
                 }
             } else {

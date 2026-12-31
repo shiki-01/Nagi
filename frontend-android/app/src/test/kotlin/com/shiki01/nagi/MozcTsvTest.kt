@@ -104,4 +104,17 @@ class MozcTsvTest {
         assertTrue(MozcTsv.matches(e, "calm"))
         assertFalse(MozcTsv.matches(e, "あめ"))
     }
+
+    @Test
+    fun symbolReadingsStartingWithHashOrBangRoundTrip() {
+        val list = listOf(
+            UserDictEntry("!", "！", "記号", ""),
+            UserDictEntry("#", "＃", "記号", ""),
+            UserDictEntry("、", "(・ω・)", "顔文字", ""),
+        )
+        val tsv = "# コメント\n!Microsoft IME\n" + MozcTsv.serialize(list)
+        val parsed = MozcTsv.parse(tsv)
+        assertTrue(parsed.issues.isEmpty())
+        assertEquals(list, parsed.entries)
+    }
 }

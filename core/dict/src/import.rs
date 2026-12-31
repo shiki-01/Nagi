@@ -61,7 +61,7 @@ impl SkipReason {
         match self {
             SkipReason::MissingColumns => "列が足りません（読みと単語が必要です）",
             SkipReason::InvalidReading => {
-                "読みが不正です（空、または読みに使えない文字を含みます）"
+                "読みが不正です（空、または漢字・空白など読みに使えない文字を含みます）"
             }
             SkipReason::EmptySurface => "単語が空です",
             SkipReason::DuplicateInFile => "ファイル内で重複しています",
@@ -119,14 +119,15 @@ pub fn decode_import(bytes: &[u8]) -> String {
     let even_nul = head.iter().step_by(2).filter(|&&b| b == 0).count();
     let odd_nul = head.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
     // BOM なしの UTF-16 は、ASCII（改行・タブ）の上位バイトの NUL が片側の位置にだけ並ぶ
-    if odd_nul >= 2 && even_nul == 0 {
+    // （全角空白 U+3000 や「一」U+4E00 のように下位バイトが 0 の文字が混ざっても判定できるよう、片側が圧倒的に多ければ可）
+    if bytes.len() % 2 == 0 && odd_nul >= 2 && (even_nul == 0 || odd_nul >= even_nul * 4) {
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&units);
     }
-    if even_nul >= 2 && odd_nul == 0 {
+    if bytes.len() % 2 == 0 && even_nul >= 2 && (odd_nul == 0 || even_nul >= odd_nul * 4) {
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
@@ -149,7 +150,7 @@ fn detect(text: &str) -> Option<ImportFormat> {
     let head_trim = head.trim_start();
     if head_trim.starts_with("<?xml")
         || head_trim.starts_with("<!DOCTYPE plist")
-        || head.contains("<plist")
+        || head_trim.starts_with("<plist")
     {
         return Some(ImportFormat::MacPlist);
     }
@@ -178,7 +179,8 @@ fn detect(text: &str) -> Option<ImportFormat> {
     }
 }
 
-/// 空行・コメント（`#`、`!` で始まる行。ヘッダー行を含む）を除いた (行番号, 行)
+/// 空行・コメント（`#`、`!` で始まりタブを含まない行。ヘッダー行を含む）を除いた (行番号, 行)。
+/// タブを含む行は、読みが `!` や `#` で始まる記号の登録なのでデータ行として残す
 fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.split('\n').enumerate().filter_map(|(i, raw)| {
         let line = raw.trim_end_matches('\r');
@@ -187,7 +189,8 @@ fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         } else {
             line
         };
-        if line.trim().is_empty() || line.starts_with('#') || line.starts_with('!') {
+        let comment = (line.starts_with('#') || line.starts_with('!')) && !line.contains('\t');
+        if line.trim().is_empty() || comment {
             None
         } else {
             Some((i + 1, line))
@@ -204,6 +207,20 @@ pub fn valid_reading(reading: &str) -> bool {
                 || c == '・'
                 || c.is_ascii_alphanumeric()
                 || c == '-'
+        })
+}
+
+/// ユーザー辞書の読みとして使える文字か。[`valid_reading`] に加えて、顔文字・定型句の登録で読みに使われる
+/// ASCII 記号・日本語の句読点と記号（`、` `。` `「` `」` `〜` `…` `※`）・全角記号を許す。
+/// 漢字・空白（全角含む）・制御文字は許さない
+pub fn valid_user_reading(reading: &str) -> bool {
+    !reading.is_empty()
+        && reading.chars().all(|c| {
+            matches!(c, '\u{3041}'..='\u{3096}' | '\u{309b}'..='\u{309f}')
+                || c == 'ー'
+                || c == '・'
+                || c.is_ascii_graphic()
+                || matches!(c, '\u{3001}'..='\u{303f}' | '\u{2026}' | '\u{203b}' | '\u{ff01}'..='\u{ff5e}')
         })
 }
 
@@ -537,7 +554,7 @@ pub fn import_user_dict(
     let mut entries = Vec::new();
     let total = raws.len() + skipped.len();
     for raw in raws {
-        let reason = if !valid_reading(&raw.reading) {
+        let reason = if !valid_user_reading(&raw.reading) {
             Some(SkipReason::InvalidReading)
         } else if raw.surface.is_empty() {
             Some(SkipReason::EmptySurface)
