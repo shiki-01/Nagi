@@ -1,0 +1,69 @@
+# Regression tests for Get-InstalledEngines / Stop-InstalledEngines / Get-InstalledSettingsGui
+# under Set-StrictMode -Version 2.0 with 0, 1, and 2 matching processes (Issue #2).
+# Keep this file pure ASCII so Windows PowerShell 5.1 (CP1252) never misparses UTF-8 without BOM.
+$ErrorActionPreference = 'Stop'
+$dist = Join-Path $PSScriptRoot '..\dist'
+$fail = 0
+
+foreach ($name in 'install.ps1', 'apply-update.ps1', 'uninstall.ps1') {
+    $path = (Resolve-Path (Join-Path $dist $name)).Path
+    $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, $path, [ref]$null, [ref]$errors)
+    if ($errors -and $errors.Count -gt 0) {
+        $fail++
+        Write-Host "FAIL $name parse error: $($errors[0].Message)"
+        continue
+    }
+    $funcs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -in 'Get-InstalledEngines', 'Stop-InstalledEngines', 'Get-InstalledSettingsGui' }, $true))
+    $defs = @($funcs | ForEach-Object { $_.Extent.Text })
+    if ($defs.Count -eq 0) {
+        $fail++
+        Write-Host "FAIL $name no target functions extracted"
+        continue
+    }
+    foreach ($case in 0, 1, 2) {
+        $script = {
+            param($defs, $count)
+            Set-StrictMode -Version 2.0
+            $ExeName = 'imserver.exe'
+            function Say($m) { }
+            foreach ($d in $defs) { . ([scriptblock]::Create($d)) }
+            # Mock Get-Process to return $count matching engine processes, $count matching settings GUI processes, and 1 unrelated process.
+            $enginePrefix = Join-Path 'X:\nagi' 'imserver.exe'
+            $guiPrefix = Join-Path 'X:\nagi' 'nagi-settings.exe'
+            $hits = @()
+            for ($i = 0; $i -lt $count; $i++) {
+                $hits += [pscustomobject]@{ Path = $enginePrefix; Id = 100 + $i }
+                $hits += [pscustomobject]@{ Path = $guiPrefix; Id = 200 + $i }
+            }
+            function Get-Process { param($ErrorAction) $hits + @([pscustomobject]@{ Path = 'Y:\other'; Id = 999 }) }
+            $stopped = New-Object System.Collections.ArrayList
+            function Stop-Process { param($Id, [switch]$Force, $ErrorAction) [void]$stopped.Add($Id) }
+
+            $got = Get-InstalledEngines 'X:\nagi'
+            if ($got -isnot [array]) { throw "Get-InstalledEngines did not return an array (count=$count)" }
+            if ($got.Count -ne $count) { throw "Get-InstalledEngines: expected $count, got $($got.Count)" }
+
+            if (Get-Command Stop-InstalledEngines -ErrorAction SilentlyContinue) {
+                Stop-InstalledEngines 'X:\nagi'
+                if ($stopped.Count -ne $count) { throw "Stop-InstalledEngines: expected $count stops, got $($stopped.Count)" }
+            }
+
+            if (Get-Command Get-InstalledSettingsGui -ErrorAction SilentlyContinue) {
+                $gui = Get-InstalledSettingsGui 'X:\nagi'
+                if ($gui -isnot [array]) { throw "Get-InstalledSettingsGui did not return an array (count=$count)" }
+                if ($gui.Count -ne $count) { throw "Get-InstalledSettingsGui: expected $count, got $($gui.Count)" }
+            }
+        }
+        try {
+            & $script $defs $case
+            Write-Host "OK   $name  count=$case"
+        } catch {
+            $fail++
+            Write-Host "FAIL $name  count=$case : $($_.Exception.Message)"
+        }
+    }
+}
+exit $fail

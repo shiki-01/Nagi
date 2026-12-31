@@ -75,6 +75,13 @@ jobs:
             else { Write-Host "OK $f" }
           }
           exit $bad
+      # Set-StrictMode -Version 2.0 下で、旧版の imserver が 0・1・2 個のときに落ちないこと（Issue #2）
+      - name: エンジン列挙の StrictMode テスト（Windows PowerShell 5.1）
+        shell: powershell
+        run: ./frontend-windows/tests/engines-strictmode.tests.ps1
+      - name: エンジン列挙の StrictMode テスト（PowerShell 7）
+        shell: pwsh
+        run: ./frontend-windows/tests/engines-strictmode.tests.ps1
 
   types:
     name: protocol types (typeshare)

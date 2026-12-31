@@ -472,8 +472,15 @@ jobs:
           Expand-Archive -LiteralPath $env:ZIP_NAME -DestinationPath $root
           $dir = Join-Path $root "Nagi-windows-$env:VERSION"
           $dest = Join-Path $env:RUNNER_TEMP 'NagiInstalled'
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'install.ps1') -SkipData -InstallDir $dest
-          if ($LASTEXITCODE -ne 0) { throw "install.ps1 が失敗しました ($LASTEXITCODE)" }
+          # セットアップ .exe（Inno Setup）と同じ引数（-Elevated -NoPause -StopEngines -LogPath）で呼ぶ。
+          # 旧版が無い初回導入（imserver 0 件）でも StrictMode で落ちないことの確認を兼ねる（Issue #2）
+          $log = Join-Path $env:RUNNER_TEMP 'smoke-install.log'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'install.ps1') -Elevated -NoPause -StopEngines -InstallDir $dest -LogPath $log
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path $log) { Get-Content -LiteralPath $log | Write-Host }
+            throw "install.ps1 が失敗しました ($LASTEXITCODE)"
+          }
+          if (-not (Test-Path $log)) { throw 'install.log が作られていません' }
           if (-not (Test-Path (Join-Path $dest 'nagi_windows_tsf.dll'))) { throw 'DLL が配置されていません' }
           if (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Nagi')) { throw '「アプリと機能」の項目がありません' }
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dest 'uninstall.ps1') -InstallDir $dest

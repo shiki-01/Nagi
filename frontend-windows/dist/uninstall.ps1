@@ -59,7 +59,7 @@ function Test-Administrator {
 # （プロセス名では判定しない。apply-update.ps1 と同じ。decisions.md H-96）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir 'imserver.exe')
-    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
@@ -69,7 +69,7 @@ function Get-InstalledEngines([string]$Dir) {
 # 開いている設定画面（nagi-settings.exe。H-97）のプロセスを、パスで列挙する。使用中だと exe を消せないため止める
 function Get-InstalledSettingsGui([string]$Dir) {
     $prefix = (Join-Path $Dir 'nagi-settings.exe')
-    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
@@ -136,8 +136,12 @@ function Uninstall-Privileged {
     $dll = Join-Path $InstallDir $DllName
     $pending = $false
     # 動作中の imserver（`.old` も含む）を先に止める。使用中のままだと exe を消せず、再起動まで残る
-    Get-InstalledSettingsGui $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
-    Get-InstalledEngines $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($p in @(Get-InstalledSettingsGui $InstallDir)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($p in @(Get-InstalledEngines $InstallDir)) {
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
     # 64bit 側の登録は CLSID に 1 つだけで、ARM64X 版（あれば）も通常版も同じキーを消す。先頭 1 本だけ解除すれば十分
     $primaries = @($DllName, $Arm64xDllName) | ForEach-Object { Join-Path $InstallDir $_ } | Where-Object { Test-Path -LiteralPath $_ }
     if (@($primaries).Count -eq 0) {
@@ -231,7 +235,9 @@ try {
     if ($RemoveUserData) {
         # 動作中のエンジンが学習データを書き戻さないよう、imserver（`.old` も含む）を止めてから消す。
         # インストール先は uninstall の対象が消えた後でもパスの文字列で判定できる
-        Get-InstalledEngines $InstallDir | Stop-Process -Force -ErrorAction SilentlyContinue
+        foreach ($p in @(Get-InstalledEngines $InstallDir)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
         Start-Sleep -Milliseconds 500
         if (Test-Path -LiteralPath $userDir) {
             Remove-Item -LiteralPath $userDir -Recurse -Force

@@ -266,7 +266,7 @@ function New-StartMenuShortcuts([string]$TargetInstallDir) {
 # （プロセス名では判定しない。apply-update.ps1 と同じ。decisions.md H-96）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir $ExeName)
-    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
@@ -276,7 +276,7 @@ function Get-InstalledEngines([string]$Dir) {
 # 旧版の imserver を止める（-StopEngines）。配置で imserver.exe が `.old` に改名される前に呼ぶ。
 # 止めたエンジンは各ホストの supervisor が自動で再起動し、そのとき新しい imserver.exe が使われる
 function Stop-InstalledEngines([string]$Dir) {
-    $engines = Get-InstalledEngines $Dir
+    $engines = @(Get-InstalledEngines $Dir)
     if ($engines.Count -eq 0) { return }
     Say "動作中の旧版のエンジン（imserver）$($engines.Count) 個を止めます（止めたエンジンは自動で再起動し、新しい版が使われます）"
     foreach ($engine in $engines) {
@@ -443,6 +443,8 @@ if ($Elevated) {
         Install-Privileged $PSScriptRoot
     } catch {
         Write-Host "nagi: エラー: $($_.Exception.Message)" -ForegroundColor Red
+        if ($_.InvocationInfo) { Write-Host $_.InvocationInfo.PositionMessage -ForegroundColor Red }
+        if ($_.ScriptStackTrace) { Write-Host $_.ScriptStackTrace -ForegroundColor Red }
         $code = 1
     }
     try { Stop-Transcript | Out-Null } catch { }

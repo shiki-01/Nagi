@@ -130,7 +130,7 @@ function Remove-StagedUpdate([string]$Dir) {
 # `imserver.exe` で始まるものだけを対象にする（別の場所の imserver、例えば開発用のビルドは止めない）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir 'imserver.exe')
-    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
@@ -143,7 +143,7 @@ function Get-InstalledEngines([string]$Dir) {
 # そのとき新しい imserver.exe が使われる。注意: ホストが読み込み済みの DLL は旧版のままなので、
 # 「旧 DLL が新 exe を起動する」組み合わせが、サインアウトまでの間だけ生じる（プロトコルの互換性は保つ前提）
 function Stop-InstalledEngines([string]$Dir) {
-    $engines = Get-InstalledEngines $Dir
+    $engines = @(Get-InstalledEngines $Dir)
     if ($engines.Count -eq 0) { return }
     Say "動作中の旧版のエンジン（imserver）$($engines.Count) 個を止めます。入力中の学習内容は保存されません（サインアウトを待たずに更新するため）。止めたエンジンは自動で再起動し、新しい版が使われます"
     foreach ($engine in $engines) {

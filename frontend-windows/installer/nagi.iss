@@ -126,7 +126,13 @@ begin
   WizardForm.FilenameLabel.Caption := '';
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + Payload + '\install.ps1" -Elevated -NoPause -StopEngines -HideUninstallEntry' +
             ' -InstallDir "' + ExpandConstant('{app}') + '" -LogPath "' + LogPath + '"';
-  if (not Exec(PowerShellExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  { 前回のログが残っていると、起動前の失敗で古い内容を案内してしまうため消しておく }
+  if FileExists(LogPath) then
+    DeleteFile(LogPath);
+  if not Exec(PowerShellExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('PowerShell を起動できませんでした（Windows のエラーコード: ' + IntToStr(ResultCode) + '）。' + #13#10 +
+                   PowerShellExe)
+  else if ResultCode <> 0 then
     RaiseException('配置と入力方式の登録に失敗しました（終了コード: ' + IntToStr(ResultCode) + '）。' + #13#10 +
                    '詳細は次のファイルに記録しています:' + #13#10 + LogPath);
 
