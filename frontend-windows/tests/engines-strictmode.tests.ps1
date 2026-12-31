@@ -31,28 +31,30 @@ foreach ($name in 'install.ps1', 'apply-update.ps1', 'uninstall.ps1') {
             function Say($m) { }
             foreach ($d in $defs) { . ([scriptblock]::Create($d)) }
             # Mock Get-Process to return $count matching engine processes, $count matching settings GUI processes, and 1 unrelated process.
-            $enginePrefix = Join-Path 'X:\nagi' 'imserver.exe'
-            $guiPrefix = Join-Path 'X:\nagi' 'nagi-settings.exe'
+            $baseDir = Join-Path ([System.IO.Path]::GetTempPath()) 'nagi-strictmode-test'
+            $otherDir = Join-Path ([System.IO.Path]::GetTempPath()) 'nagi-strictmode-other'
+            $enginePrefix = Join-Path $baseDir 'imserver.exe'
+            $guiPrefix = Join-Path $baseDir 'nagi-settings.exe'
             $hits = @()
             for ($i = 0; $i -lt $count; $i++) {
                 $hits += [pscustomobject]@{ Path = $enginePrefix; Id = 100 + $i }
                 $hits += [pscustomobject]@{ Path = $guiPrefix; Id = 200 + $i }
             }
-            function Get-Process { param($ErrorAction) $hits + @([pscustomobject]@{ Path = 'Y:\other'; Id = 999 }) }
+            function Get-Process { param($ErrorAction) $hits + @([pscustomobject]@{ Path = $otherDir; Id = 999 }) }
             $stopped = New-Object System.Collections.ArrayList
             function Stop-Process { param($Id, [switch]$Force, $ErrorAction) [void]$stopped.Add($Id) }
 
-            $got = Get-InstalledEngines 'X:\nagi'
+            $got = Get-InstalledEngines $baseDir
             if ($got -isnot [array]) { throw "Get-InstalledEngines did not return an array (count=$count)" }
             if ($got.Count -ne $count) { throw "Get-InstalledEngines: expected $count, got $($got.Count)" }
 
             if (Get-Command Stop-InstalledEngines -ErrorAction SilentlyContinue) {
-                Stop-InstalledEngines 'X:\nagi'
+                Stop-InstalledEngines $baseDir
                 if ($stopped.Count -ne $count) { throw "Stop-InstalledEngines: expected $count stops, got $($stopped.Count)" }
             }
 
             if (Get-Command Get-InstalledSettingsGui -ErrorAction SilentlyContinue) {
-                $gui = Get-InstalledSettingsGui 'X:\nagi'
+                $gui = Get-InstalledSettingsGui $baseDir
                 if ($gui -isnot [array]) { throw "Get-InstalledSettingsGui did not return an array (count=$count)" }
                 if ($gui.Count -ne $count) { throw "Get-InstalledSettingsGui: expected $count, got $($gui.Count)" }
             }
