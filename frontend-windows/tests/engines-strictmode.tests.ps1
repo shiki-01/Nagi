@@ -42,21 +42,32 @@ foreach ($name in 'install.ps1', 'apply-update.ps1', 'uninstall.ps1') {
             }
             function Get-Process { param($ErrorAction) $hits + @([pscustomobject]@{ Path = $otherDir; Id = 999 }) }
             $stopped = New-Object System.Collections.ArrayList
-            function Stop-Process { param($Id, [switch]$Force, $ErrorAction) [void]$stopped.Add($Id) }
+            function Stop-Process { param([int]$Id, [switch]$Force, $ErrorAction) [void]$stopped.Add($Id) }
 
-            $got = Get-InstalledEngines $baseDir
-            if ($got -isnot [array]) { throw "Get-InstalledEngines did not return an array (count=$count)" }
+            $got = @(Get-InstalledEngines $baseDir)
             if ($got.Count -ne $count) { throw "Get-InstalledEngines: expected $count, got $($got.Count)" }
+            foreach ($item in $got) {
+                if ($item -is [array]) { throw "Get-InstalledEngines returned nested array (count=$count)" }
+                if ($null -eq $item.Id) { throw "Get-InstalledEngines item missing Id (count=$count)" }
+            }
 
             if (Get-Command Stop-InstalledEngines -ErrorAction SilentlyContinue) {
                 Stop-InstalledEngines $baseDir
                 if ($stopped.Count -ne $count) { throw "Stop-InstalledEngines: expected $count stops, got $($stopped.Count)" }
+            } else {
+                foreach ($p in @(Get-InstalledEngines $baseDir)) {
+                    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+                }
+                if ($stopped.Count -ne $count) { throw "uninstall engine loop: expected $count stops, got $($stopped.Count)" }
             }
 
             if (Get-Command Get-InstalledSettingsGui -ErrorAction SilentlyContinue) {
-                $gui = Get-InstalledSettingsGui $baseDir
-                if ($gui -isnot [array]) { throw "Get-InstalledSettingsGui did not return an array (count=$count)" }
-                if ($gui.Count -ne $count) { throw "Get-InstalledSettingsGui: expected $count, got $($gui.Count)" }
+                $stoppedGui = New-Object System.Collections.ArrayList
+                foreach ($p in @(Get-InstalledSettingsGui $baseDir)) {
+                    if ($p -is [array]) { throw "Get-InstalledSettingsGui returned nested array (count=$count)" }
+                    [void]$stoppedGui.Add([int]$p.Id)
+                }
+                if ($stoppedGui.Count -ne $count) { throw "Get-InstalledSettingsGui: expected $count, got $($stoppedGui.Count)" }
             }
         }
         try {

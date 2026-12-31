@@ -59,21 +59,21 @@ function Test-Administrator {
 # （プロセス名では判定しない。apply-update.ps1 と同じ。decisions.md H-96）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir 'imserver.exe')
-    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-    })
+    }
 }
 
 # 開いている設定画面（nagi-settings.exe。H-97）のプロセスを、パスで列挙する。使用中だと exe を消せないため止める
 function Get-InstalledSettingsGui([string]$Dir) {
     $prefix = (Join-Path $Dir 'nagi-settings.exe')
-    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-    })
+    }
 }
 
 function Get-Regsvr32 {

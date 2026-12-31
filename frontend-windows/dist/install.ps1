@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Nagi（日本語入力）をインストールする。
 
@@ -266,11 +266,11 @@ function New-StartMenuShortcuts([string]$TargetInstallDir) {
 # （プロセス名では判定しない。apply-update.ps1 と同じ。decisions.md H-96）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir $ExeName)
-    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-    })
+    }
 }
 
 # 旧版の imserver を止める（-StopEngines）。配置で imserver.exe が `.old` に改名される前に呼ぶ。

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   取得済みの Nagi の更新を適用する（UAC の確認は 1 回）。
 
@@ -130,11 +130,11 @@ function Remove-StagedUpdate([string]$Dir) {
 # `imserver.exe` で始まるものだけを対象にする（別の場所の imserver、例えば開発用のビルドは止めない）
 function Get-InstalledEngines([string]$Dir) {
     $prefix = (Join-Path $Dir 'imserver.exe')
-    return ,@(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
         $path = $null
         try { $path = $_.Path } catch { }
         $path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-    })
+    }
 }
 
 # 旧版の imserver を止める。配置（install.ps1）で imserver.exe が `.old` に改名される前に呼ぶ。
