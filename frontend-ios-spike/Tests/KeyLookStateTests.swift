@@ -82,7 +82,13 @@ final class FlickStateTests: XCTestCase {
     func testCancelRangeIsNotFlicking() {
         // 幅の 2 倍を超えて動かした（取り消し）
         XCTAssertFalse(FlickState.isFlicking(dx: 130, dy: 0, threshold: 12, keyWidth: 60, keyHeight: 46))
-        XCTAssertFalse(FlickState.isFlicking(dx: 0, dy: -100, threshold: 12, keyWidth: 60, keyHeight: 46))
+        XCTAssertFalse(FlickState.isFlicking(dx: 0, dy: -130, threshold: 12, keyWidth: 60, keyHeight: 46))
+    }
+
+    func testPopupShiftIsConsideredForFlicking() {
+        // 上へ 63pt 寄せられたポップアップのセルを狙った移動（-150）は、取り消しにならない
+        XCTAssertFalse(FlickState.isFlicking(dx: 0, dy: -150, threshold: 12, keyWidth: 60, keyHeight: 46))
+        XCTAssertTrue(FlickState.isFlicking(dx: 0, dy: -150, threshold: 12, keyWidth: 60, keyHeight: 46, popupShiftX: 0, popupShiftY: -63))
     }
 
     func testNonFiniteIsNotFlicking() {

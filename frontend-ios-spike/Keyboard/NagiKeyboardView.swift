@@ -296,10 +296,10 @@ private struct RowView: View {
         let halfKey = keySpacing / 2
         let halfRow = CGFloat(model.metrics.rowSpacing) / 2
         return EdgeInsets(
-            top: halfRow + (isTopRow ? padding : 0),
-            leading: halfKey + (index == 0 ? padding : 0),
-            bottom: halfRow + (isBottomRow ? padding : 0),
-            trailing: halfKey + (index == row.keys.count - 1 ? padding : 0)
+            top: isTopRow ? padding : halfRow,
+            leading: index == 0 ? padding : halfKey,
+            bottom: isBottomRow ? padding : halfRow,
+            trailing: index == row.keys.count - 1 ? padding : halfKey
         )
     }
 
@@ -1005,13 +1005,15 @@ private struct FlickKeyView: View {
     }
 
     private func keyBody(keySize: CGSize, keyFrame: CGRect) -> some View {
-        KeyFaceHost(
+        let shift = popupShift(keySize: keySize, keyFrame: keyFrame)
+        return KeyFaceHost(
             input: face,
             local: LookStateLogic.localStates(
                 pressed: drag != nil, released: hold.active, longPress: false,
                 flicking: drag.map { FlickState.isFlicking(
                     dx: Double($0.width), dy: Double($0.height), threshold: NagiKeyMetrics.current.flickThresholdPoints,
-                    keyWidth: Double(keySize.width), keyHeight: Double(keySize.height)
+                    keyWidth: Double(keySize.width), keyHeight: Double(keySize.height),
+                    popupShiftX: Double(shift.width), popupShiftY: Double(shift.height)
                 ) } ?? false
             )
         )
@@ -1028,12 +1030,12 @@ private struct FlickKeyView: View {
             GeometryReader { geo in
                 if let drag = drag {
                     // 取り消しの範囲では選択なし（nil）にする
-                    let selected: KeyGesture? = Self.isCancelled(drag, keySize: keySize) ? nil : Self.gesture(for: drag)
+                    let selected: KeyGesture? = Self.isCancelled(drag, keySize: keySize, popupShift: shift) ? nil : Self.gesture(for: drag)
                     ZStack {
                         if chars.hasAny, NagiKeyMetrics.current.flickPopup, !isGlideStroke() {
                             FlickPopup(
                                 chars: chars, selected: selected, size: geo.size,
-                                shift: popupShift(keySize: keySize, keyFrame: keyFrame)
+                                shift: shift
                             )
                         }
                     }
@@ -1059,7 +1061,11 @@ private struct FlickKeyView: View {
                     // なぞり入力だったときは、離したキーのフリック入力（上フリックの数字など）を入れない（印は必ず降ろす）
                     if takeGlideRelease() { return }
                     // 取り消しの範囲で離したときは、入力もフィードバックもしない
-                    if Self.isCancelled(value.translation, keySize: keySize) { return }
+                    if Self.isCancelled(value.translation, keySize: keySize, popupShift: shift) {
+                        // 入力内容は残さない。移動量（pt）だけ記録する
+                        DiagLog.log("flick-cancel dx=\(Int(value.translation.width)) dy=\(Int(value.translation.height)) key=\(Int(keySize.width))x\(Int(keySize.height)) shift=\(Int(shift.width)),\(Int(shift.height))")
+                        return
+                    }
                     NagiKeyFeedback.keyDown()
                     let gesture = Self.gesture(for: value.translation)
                     var detail: FlickDetail?
@@ -1081,6 +1087,7 @@ private struct FlickKeyView: View {
                 if reported {
                     reported = false
                     onPress(false)
+                    DiagLog.log("flick-aborted")
                 }
             }
         }
@@ -1094,10 +1101,11 @@ private struct FlickKeyView: View {
     }
 
     /// 移動量が取り消しの範囲か（キーの幅・高さの `FlickCancel.factor` 倍を超えた）
-    static func isCancelled(_ translation: CGSize, keySize: CGSize) -> Bool {
+    static func isCancelled(_ translation: CGSize, keySize: CGSize, popupShift: CGSize = .zero) -> Bool {
         FlickCancel.isCancelled(
             dx: Double(translation.width), dy: Double(translation.height),
-            keyWidth: Double(keySize.width), keyHeight: Double(keySize.height)
+            keyWidth: Double(keySize.width), keyHeight: Double(keySize.height),
+            popupShiftX: Double(popupShift.width), popupShiftY: Double(popupShift.height)
         )
     }
 

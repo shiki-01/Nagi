@@ -168,6 +168,54 @@ final class TouchLogicTests: XCTestCase {
         XCTAssertFalse(FlickCancel.isCancelled(dx: 500, dy: 500, keyWidth: 40, keyHeight: -1))
     }
 
+    func testWideKeyUpFlickHasHorizontalSizedMargin() {
+        // 横長キー（12 キー配列の「ら」84×52、compact 84×42.8）の上フリックは、縦も横と同等（168pt）まで許す
+        for height in [52.0, 42.8] {
+            XCTAssertFalse(FlickCancel.isCancelled(dx: 0, dy: -105, keyWidth: 84, keyHeight: height))
+            XCTAssertFalse(FlickCancel.isCancelled(dx: 0, dy: -130, keyWidth: 84, keyHeight: height))
+            XCTAssertTrue(FlickCancel.isCancelled(dx: 0, dy: -170, keyWidth: 84, keyHeight: height))
+        }
+    }
+
+    func testBottomRowFlickToShiftedPopupCellIsNotCancelled() {
+        // 最下段「わ」: 下方向「〜」を枠内へ収めるためポップアップ全体が上へ寄せられ、上方向「ん」セルもさらに上へ移る
+        let key = CGSize(width: 84, height: 52)
+        let keyFrame = CGRect(x: 100, y: 200, width: key.width, height: key.height)
+        let bounds = CGRect(x: -keyFrame.minX, y: -keyFrame.minY, width: 390, height: 258)
+        let shift = PopupClamp.flickShift(
+            keySize: key, spacing: 2, left: true, up: true, right: true, down: true, bounds: bounds
+        )
+        XCTAssertLessThan(shift.height, 0)
+        // 上セル「ん」は -(key.height + 2) に shift.height が加わった位置（例: -54 + (-48) = -102pt）。
+        // 中心・上端・キー下端から上端まで伸ばした移動でも取り消さない
+        let upCellCenterY = -(key.height + 2) + shift.height
+        let upCellTopY = upCellCenterY - key.height / 2
+        let fromBottomToTopY = upCellTopY - key.height / 2
+        XCTAssertLessThan(upCellTopY, -key.height * 2) // 旧基準（2H）なら確実に落ちていた位置
+        for dy in [upCellCenterY, upCellTopY, fromBottomToTopY] {
+            XCTAssertFalse(FlickCancel.isCancelled(
+                dx: 0, dy: Double(dy), keyWidth: Double(key.width), keyHeight: Double(key.height),
+                popupShiftX: Double(shift.width), popupShiftY: Double(shift.height)
+            ))
+        }
+    }
+
+    func testPopupShiftDoesNotRelaxOppositeDirectionOrLimit() {
+        // シフトと逆方向（下）はシフトの分だけ緩めない
+        XCTAssertTrue(FlickCancel.isCancelled(dx: 0, dy: 170, keyWidth: 84, keyHeight: 52, popupShiftX: 0, popupShiftY: -63))
+        // シフト込みでも上限（シフト + 168）を超えたら取り消し
+        XCTAssertFalse(FlickCancel.isCancelled(dx: 0, dy: -230, keyWidth: 84, keyHeight: 52, popupShiftX: 0, popupShiftY: -63))
+        XCTAssertTrue(FlickCancel.isCancelled(dx: 0, dy: -232, keyWidth: 84, keyHeight: 52, popupShiftX: 0, popupShiftY: -63))
+        // 横方向も同様
+        XCTAssertFalse(FlickCancel.isCancelled(dx: 200, dy: 0, keyWidth: 84, keyHeight: 52, popupShiftX: 56, popupShiftY: 0))
+        XCTAssertTrue(FlickCancel.isCancelled(dx: -170, dy: 0, keyWidth: 84, keyHeight: 52, popupShiftX: 56, popupShiftY: 0))
+    }
+
+    func testPopupShiftIgnoresNonFiniteValues() {
+        XCTAssertFalse(FlickCancel.isCancelled(dx: 0, dy: -500, keyWidth: 84, keyHeight: 52, popupShiftX: .nan, popupShiftY: 0))
+        XCTAssertFalse(FlickCancel.isCancelled(dx: 0, dy: -500, keyWidth: 84, keyHeight: 52, popupShiftX: 0, popupShiftY: .infinity))
+    }
+
     // MARK: LongPressCancel
 
     func testLongPressCancelBelowKey() {

@@ -137,20 +137,41 @@ enum FlickCancel {
     /// （ポップアップの方向のセルの外側を越えて大きく動かした）
     static let factor = 2.0
 
-    /// 押した位置からの移動量（dx, dy）が取り消しの範囲か。値が有限でない・キーの大きさが 0 以下なら false
-    static func isCancelled(dx: Double, dy: Double, keyWidth: Double, keyHeight: Double) -> Bool {
-        guard dx.isFinite, dy.isFinite, keyWidth > 0, keyHeight > 0 else { return false }
-        return abs(dx) > keyWidth * factor || abs(dy) > keyHeight * factor
+    /// 押した位置からの移動量（dx, dy）が取り消しの範囲か。値が有限でない・キーの大きさが 0 以下なら false。
+    /// - popupShiftX/Y: ポップアップが view の枠内へ寄せられた量（`PopupClamp.flickShift`）。
+    ///   寄せられた向きへの移動は、その分を差し引いて判定する（表示されたセルを狙っても取り消さない）
+    /// - 縦の限界は横長キー（12 キー配列）でも横と同等になるよう、キーの幅・高さの大きい方を基準にする
+    static func isCancelled(
+        dx: Double, dy: Double, keyWidth: Double, keyHeight: Double,
+        popupShiftX: Double = 0, popupShiftY: Double = 0
+    ) -> Bool {
+        guard dx.isFinite, dy.isFinite, popupShiftX.isFinite, popupShiftY.isFinite,
+              keyWidth.isFinite, keyHeight.isFinite, keyWidth > 0, keyHeight > 0 else { return false }
+        let effectiveDx = effectiveDistance(dx, shift: popupShiftX)
+        let effectiveDy = effectiveDistance(dy, shift: popupShiftY)
+        return effectiveDx > keyWidth * factor || effectiveDy > max(keyWidth, keyHeight) * factor
+    }
+
+    /// シフトと同じ向きの移動はシフト分を差し引いた距離、それ以外は移動距離そのまま
+    private static func effectiveDistance(_ delta: Double, shift: Double) -> Double {
+        if delta * shift > 0 { return max(0, abs(delta) - abs(shift)) }
+        return abs(delta)
     }
 }
 
 /// フリック中（`flicking` の状態）の判定。移動量が閾値を超え、かつ取り消しの範囲（`FlickCancel`）の外にいる間
 enum FlickState {
     /// - threshold: フリックとみなす移動量（pt。設定 `flick.threshold_pt`）。縦横どちらかがこれ以上ならタップではない
-    static func isFlicking(dx: Double, dy: Double, threshold: Double, keyWidth: Double, keyHeight: Double) -> Bool {
+    static func isFlicking(
+        dx: Double, dy: Double, threshold: Double, keyWidth: Double, keyHeight: Double,
+        popupShiftX: Double = 0, popupShiftY: Double = 0
+    ) -> Bool {
         guard dx.isFinite, dy.isFinite else { return false }
         if abs(dx) < threshold && abs(dy) < threshold { return false }
-        return !FlickCancel.isCancelled(dx: dx, dy: dy, keyWidth: keyWidth, keyHeight: keyHeight)
+        return !FlickCancel.isCancelled(
+            dx: dx, dy: dy, keyWidth: keyWidth, keyHeight: keyHeight,
+            popupShiftX: popupShiftX, popupShiftY: popupShiftY
+        )
     }
 }
 
