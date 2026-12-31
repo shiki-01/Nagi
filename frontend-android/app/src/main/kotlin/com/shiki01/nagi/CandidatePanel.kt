@@ -136,6 +136,18 @@ internal class CandidateStrip(context: Context, private val onPick: (Int) -> Uni
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, context.dpToPx(44f)))
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val p = KeyboardInsets.fromWindowInsets(insets)
+            if (paddingLeft != p.left || paddingRight != p.right || paddingBottom != p.bottom) {
+                setPadding(p.left, 0, p.right, p.bottom)
+            }
+            insets
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewCompat.requestApplyInsets(this)
     }
 
     fun setItems(items: List<String>, selected: Int) {

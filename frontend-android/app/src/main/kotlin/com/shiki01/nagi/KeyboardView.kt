@@ -270,8 +270,24 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
     private val locA = IntArray(2)
     private val locB = IntArray(2)
 
+    private var insetPad = EdgePadding(0, 0, 0, 0)
+
     init {
         buildUi()
+        // ナビゲーションバー・カットアウトとキーが重ならないよう、自身の余白で避ける（上は付けない）
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val p = KeyboardInsets.fromWindowInsets(insets)
+            if (p != insetPad) {
+                insetPad = p
+                setPadding(p.left, 0, p.right, p.bottom)
+            }
+            insets
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewCompat.requestApplyInsets(this)
     }
 
     // ---- 外から呼ぶ ----
@@ -1390,8 +1406,9 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
     private fun rectOf(v: View): RectF {
         v.getLocationInWindow(locA)
         getLocationInWindow(locB)
-        val x = (locA[0] - locB[0]).toFloat()
-        val y = (locA[1] - locB[1]).toFloat()
+        // ポップアップ等の MATCH の子はこのビューの余白の内側（コンテンツ領域）が原点
+        val x = (locA[0] - locB[0] - paddingLeft).toFloat()
+        val y = (locA[1] - locB[1] - paddingTop).toFloat()
         return RectF(x, y, x + v.width, y + v.height)
     }
 
@@ -1893,7 +1910,9 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         val body = rootView
         val bodyW = body?.width ?: 0
         val lpPanel = FrameLayout.LayoutParams(if (bodyW > 0) bodyW else MATCH, max(body?.height ?: 0, dp(200)))
-        if (bodyW > 0) lpPanel.leftMargin = body?.left ?: 0
+        if (body != null && bodyW > 0) {
+            lpPanel.leftMargin = if (body.parent === this) body.left - paddingLeft else body.left
+        }
         addView(panel, lpPanel)
         historyPanel = panel
     }
@@ -1977,7 +1996,9 @@ internal class KeyboardView(context: Context, private val listener: KeyboardList
         val body = rootView
         val bodyW = body?.width ?: 0
         val lpGrid = FrameLayout.LayoutParams(if (bodyW > 0) bodyW else MATCH, max(body?.height ?: 0, dp(200)))
-        if (bodyW > 0) lpGrid.leftMargin = body?.left ?: 0
+        if (body != null && bodyW > 0) {
+            lpGrid.leftMargin = if (body.parent === this) body.left - paddingLeft else body.left
+        }
         addView(panel, lpGrid)
         gridPanel = panel
         expandBtn.contentDescription = "全候補を閉じる"

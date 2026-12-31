@@ -19,6 +19,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.core.view.WindowCompat
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -125,9 +126,19 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         kb.setKeyTable(keyTable)
         kb.setKanaMode(kana)
         keyboard = kb
+        applyNavBarAppearance(KeyboardColors.resolve(this))
         // レイアウトパラメータが無いと、入力ビューの高さが MATCH_PARENT 扱いになり画面いっぱいに伸びる
         kb.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         return kb
+    }
+
+    /** ナビゲーションバーの背景・アイコン色をキーボードの配色に合わせる */
+    private fun applyNavBarAppearance(colors: KeyboardColors) {
+        val w = window?.window ?: return
+        WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightNavigationBars = !colors.dark
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) w.isNavigationBarContrastEnforced = false
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 35) w.navigationBarColor = colors.bg
     }
 
     /** ソフトキーボードを出さないとき（物理キーボード接続時）の簡易な候補表示 */
@@ -141,7 +152,9 @@ class NagiImeService : InputMethodService(), KeyboardListener {
         super.onStartInputView(info, restarting)
         // 設定画面で変えた値（配置・高さ・テーマ・アクセント等）を反映する
         keyboard?.reloadPrefs()
-        accentArgb = KeyboardColors.resolve(this).accent
+        val colors = KeyboardColors.resolve(this)
+        applyNavBarAppearance(colors)
+        accentArgb = colors.accent
         startClipboardWatch()
         // 同じ入力欄への再表示（restarting）では、利用者が選んだレイアウトを変えない
         if (!restarting) applyFieldLayout(info)
